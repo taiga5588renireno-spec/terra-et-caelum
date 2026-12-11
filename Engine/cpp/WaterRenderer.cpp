@@ -1,4 +1,10 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: WaterRenderer.cpp
+// 川面の描画。問題は、川底の石が見える透明感と、木々が映る反射を両立させること。
+// 考えたのは、不透明シーンをコピーして屈折で読み、別に描いた反射を重ねる形。
+// 波は川の流れに沿わせ、岩のまわりでは流れを曲げる。計算はWater.hlsl、材料集めがここ。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "WaterRenderer.h"
 #include "GpuCapture.h"
 #include "RiverFlowData.h"
@@ -12,9 +18,6 @@
 #include <stdexcept>
 #include <string>
 
-// 川面の描画。問題は、川底の石が見える透明感と、木々が映る反射を両立させること。
-// 考えたのは、不透明シーンをコピーして屈折で読み、別に描いた反射を重ねる形。
-// 波は川の流れに沿わせ、岩のまわりでは流れを曲げる。計算はWater.hlsl、材料集めがここ。
 using namespace DirectX;
 using Microsoft::WRL::ComPtr;
 
@@ -48,6 +51,7 @@ namespace
 		return barrier;
 	}
 	// コピーできる形かどうかを先に確かめる。サイズや形式が違うと、絵が壊れる前に止めたい。
+	// コピー先として使える形か確かめる。resourceは借り物で、nullなら使えない扱い。
 	bool CopyCompatible(ID3D12Resource* resource, UINT width, UINT height, DXGI_FORMAT format)
 	{
 		if (!resource) return false;
@@ -64,6 +68,9 @@ namespace
 
 // 生成の順番は、パイプライン→定数→SRVの器→コピー先→借り物の登録。
 // コピー先がSRV枠の先頭2つを占めるので、器を先に用意しておく必要がある。
+// deviceはComPtrで保持する。reflection・environment・影・法線はSRVへ焼く借り物で、
+// 差し替えたらRebindResourcesかResizeで張り直す。失敗は例外。
+// 定数はMapしっぱなしで、破棄時にUnmapする。破棄前にGPUが読み終わっている前提。
 WaterRenderer::WaterRenderer(ID3D12Device* device, UINT width, UINT height,
 	ID3D12Resource* reflection, ID3D12Resource* environment, ID3D12Resource* directionalShadow, ID3D12Resource* normalTexture)
 	: m_device(device), m_width(std::max(1u, width)), m_height(std::max(1u, height))
@@ -101,6 +108,7 @@ WaterRenderer::~WaterRenderer()
 }
 
 
+// SRV枠の住所計算。indexは枠の並び前提で、範囲の確認はしない。
 D3D12_CPU_DESCRIPTOR_HANDLE WaterRenderer::Srv(UINT index) const
 {
 	auto handle = m_srvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -212,6 +220,8 @@ void WaterRenderer::CreatePipeline()
 
 
 // 定数はUploadヒープにフレーム数ぶん。毎フレーム書くものは、読まれている最中の上書きを避ける。
+// 定数はフレーム分をMapしっぱなしにする。m_mappedはm_constantsが生きている間だけ有効。
+// 書く枠はframeIndexで分け、その枠をGPUが読み終わってから書く前提。
 void WaterRenderer::CreateConstantBuffers()
 {
 	D3D12_HEAP_PROPERTIES heap{};
@@ -237,6 +247,7 @@ void WaterRenderer::CreateConstantBuffers()
 
 // 屈折の材料になる不透明色と深度のコピー先。ここが無いと川底の石を歪めて読めない。
 // 深度も写すのは、水の厚みで吸収の強さを変えるため。浅い所は石が残り、深い所は水の色になる。
+// コピー先の所有はこのクラス。作り直す時は旧コピー先をGPUが読み終わっている前提。
 void WaterRenderer::CreateCopyTargets()
 {
 	D3D12_HEAP_PROPERTIES heap{};
@@ -271,6 +282,8 @@ void WaterRenderer::CreateCopyTargets()
 
 // 借り物の差し替え。nullptrでも枠は埋めておき、有効かどうかはフラグでシェーダへ伝える。
 // 反射が無ければ環境光だけ、という落としどころをシェーダ側に持たせるため。
+// 借り物の差し替え。SRVは資源を所有しないので、指す先が生きている間だけ有効。
+// GPUが古い資源を読んでいる最中に張り替えない前提（差し替え側で待つ）。
 void WaterRenderer::RebindResources(ID3D12Resource* reflection, ID3D12Resource* environment,
 	ID3D12Resource* directionalShadow, ID3D12Resource* normalTexture)
 {
@@ -316,6 +329,8 @@ void WaterRenderer::RebindResources(ID3D12Resource* reflection, ID3D12Resource* 
 
 
 // サイズが変わったらコピー先だけ作り直し、借り物は登録し直す。パイプラインは使い回す。
+// サイズ変更の入口。コピー先を作り直して借り物を張り直す。
+// 呼ぶ前にGPUの完了を待つ前提。パイプラインと定数は使い回す。
 void WaterRenderer::Resize(UINT width, UINT height, ID3D12Resource* reflection,
 	ID3D12Resource* environment, ID3D12Resource* directionalShadow, ID3D12Resource* normalTexture)
 {
@@ -330,6 +345,10 @@ void WaterRenderer::Resize(UINT width, UINT height, ID3D12Resource* reflection,
 
 // 本番の描画。まず前提を確かめ、定数を詰め、不透明シーンを写してから水面を描く。
 // 前提が崩れたまま描くと絵の壊れ方から原因が読めないので、ここで止める。
+// ---- 水面の描画 ----
+// commandsと各描画先は借り物。前提の形が合わなければ例外で止める。
+// 定数はframeIndexの枠へ書くので、その枠をGPUが読み終わってから呼ぶ前提。
+// 不透明シーンをコピーしてから水面を描き、状態は次のパスが使える形へ戻す。
 void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* sceneColor,
 	D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv, ID3D12Resource* depth, D3D12_CPU_DESCRIPTOR_HANDLE dsv,
 	ID3D12Resource* velocity, D3D12_CPU_DESCRIPTOR_HANDLE velocityRtv,

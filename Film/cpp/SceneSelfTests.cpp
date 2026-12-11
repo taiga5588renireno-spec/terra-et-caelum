@@ -1,4 +1,10 @@
-﻿#include "SceneSelfTests.h"
+﻿// ============================================================
+// ファイル: SceneSelfTests.cpp
+// 場面とカメラと時間軸の自己テスト。画が合っているかではなく、決めた約束が壊れていないかを見る。
+// 川辺の静けさや嵐の緊張感は目で見る。ここでは時刻・位置・履歴の約束を機械で確かめる。
+// ============================================================
+
+#include "SceneSelfTests.h"
 
 #include "AudioTrack.h"
 #include "DiagnosticReport.h"
@@ -21,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+// ---- 氷の約束 ----
 namespace
 {
 	struct IceContactFraming
@@ -32,6 +39,9 @@ namespace
 		float minPatchWidthPixels = 0;
 	};
 
+	// 刃の接地点が画面のどこに、どれくらいの大きさで映るかを測る。
+	// 仕様: timeは氷の場面内の時刻、stateはその時刻のカメラ。映らない点は数えて返す。
+	// 意図: 足元が主役なので、刃が画面の端へ逃げたり小さくなり過ぎたりしたら気付けるようにする。
 	IceContactFraming MeasureIceContactFraming(float time, const CameraState& state)
 	{
 
@@ -91,6 +101,8 @@ namespace
 		return result;
 	}
 
+	// 氷の軌道・跡・跳躍・カメラの約束をまとめて確かめる。1つでも違えばfalse。
+	// 前提: 基準値は決めた画そのもの。画を意図して変えたら基準も一緒に見直す。
 	bool IceSceneContract()
 	{
 
@@ -248,6 +260,7 @@ namespace
 			frame.postProcess.dofStrength<=initialDof+.001f;
 	}
 
+	// 森林カメラが基準の軌道からずれていないかを見る。川辺を進む感じは毎回同じでいてほしい。
 	bool ForestCameraContract()
 	{
 		using namespace DirectX;
@@ -275,6 +288,10 @@ namespace
 	}
 }
 
+// ---- 時間軸の自己テスト ----
+// 仕様: 窓を開かずに、場面切替・一時停止・シーク・雷・音の約束を確かめる。
+// 戻り値: 0なら合格。失敗は番号で返す。どの約束が壊れたか追えるようにするため。
+// 前提: 描画はしない。画の確認は各場面の自己テスト側。
 int RunSequenceSelfTest()
 {
 
@@ -539,6 +556,10 @@ int RunSequenceSelfTest()
 	return sequence.CurrentFrame().stage == CinematicStage::Title ? 0 : 19;
 }
 
+// ---- 森林の自己テスト ----
+// 森林だけを繰り返し再生し、巻き戻しで履歴が古いまま残らないかと、カメラが跳ばないかを見る。
+// 仕様: renderer/sequenceは借り物。evidenceへ画像と計測と要約を残す。
+// 失敗時: 例外。要約は最初に未完了として書くので、途中で落ちても合格に見えない。
 void RunForestPreviewSelfTest(Renderer& renderer, CinematicSequence& sequence,
 	const std::filesystem::path& evidence)
 {
@@ -697,6 +718,10 @@ void RunForestPreviewSelfTest(Renderer& renderer, CinematicSequence& sequence,
 	require(static_cast<bool>(report),"Could not write the Forest preview result.");
 }
 
+// ---- 川の流れの自己テスト ----
+// 時刻を止めたまま川の流れだけ進め、水の動きが途切れたり跳んだりしないかを見る。
+// 仕様: speedは流れの速さ。evidenceへ連続した画像と要約を残す。失敗時は例外。
+// 意図: 画面の下半分が川になる場面では、水の動きが画の勝敗を決める。
 void RunWaterFlowSelfTest(Renderer& renderer, CinematicSequence& sequence,
 	const std::filesystem::path& evidence, float speed)
 {
@@ -770,6 +795,10 @@ void RunWaterFlowSelfTest(Renderer& renderer, CinematicSequence& sequence,
 	report.close();require(static_cast<bool>(report),"Could not write the water flow result.");
 }
 
+// ---- 雲海から嵐の自己テスト ----
+// 雲海→嵐→嵐の後を通して再生し、雲の履歴が場面の境目や雷で古いまま残らないかを見る。
+// 仕様: renderer/sequenceは借り物。evidenceFolderが空なら画像は残さず判定だけする。
+// 失敗時: 例外。記録の表は途中で落ちても残るよう、書きながら進める。
 void RunCloudSelfTest(Renderer& renderer, CinematicSequence& sequence,
 	const std::filesystem::path& evidenceFolder, bool captureSequence)
 {
@@ -1058,6 +1087,10 @@ void RunCloudSelfTest(Renderer& renderer, CinematicSequence& sequence,
 	}
 }
 
+// ---- 氷の自己テスト ----
+// 氷の場面を通して再生し、刃の跡・跳躍・白への切替・一時停止の約束を画でも確かめる。
+// 仕様: renderer/sequenceは借り物。restoreMotion/restoreTransitionは終わった後に元の設定へ戻すため。
+// 失敗時: 例外。evidenceFolderが空なら画像は残さない。
 void RunIceSelfTest(Renderer& renderer, CinematicSequence& sequence,
 	const std::filesystem::path& evidenceFolder, bool captureSequence, bool restoreMotion, bool restoreTransition)
 {

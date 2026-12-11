@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: SceneVisibility.h
+// 見えない物を描かないための判定。木が多いので、描く前に落とすことが速度に直結する。
+// 迷ったら描く側に倒す。消えてはいけない物が消える方が困る。
+// ============================================================
+#pragma once
 
 #include <DirectXMath.h>
 #include <algorithm>
@@ -9,6 +14,7 @@
 
 namespace SceneVisibility
 {
+    // 影を受ける範囲を表す平面の集合。count個だけが有効。値渡しで所有権なし。
     struct DirectionalReceiverVolume
     {
 
@@ -16,6 +22,8 @@ namespace SceneVisibility
         unsigned count = 0;
     };
 
+    // 影を落とす側でなく、受ける側に届く範囲を作る。不要な影描画を落とすため。
+    // 数値が壊れた平面は捨てる。結果が空なら、判定側は描く側に倒れる前提。
     inline DirectionalReceiverVolume BuildDirectionalReceiverVolume(DirectX::FXMMATRIX receiverViewProjection,
         const DirectX::XMFLOAT4& mainNearDepthPlane, const DirectX::XMFLOAT4& mainFarDepthPlane,
         DirectX::FXMVECTOR lightDirection)
@@ -60,6 +68,8 @@ namespace SceneVisibility
         return result;
     }
 
+    // 影のフィルタとバイアス分のはみ出し許容。解像度が低いほど大きくなる。
+    // 前提が壊れていればFLT_MAXを返し、カリングしない側に倒す。
     inline float DirectionalReceiverMargin(DirectX::FXMMATRIX shadowViewProjection, unsigned resolution)
     {
         using namespace DirectX;
@@ -75,6 +85,8 @@ namespace SceneVisibility
         return .5f + filterMargin + biasMargin;
     }
 
+    // AABBが平面群の内側に少しでも残るか。trueなら描く候補、falseなら落としてよい。
+    // localPaddingは少し膨らませて、際で消える事故を防ぐ。非有限値はtrue（描く）。
     inline bool IntersectsWorldPlanes(const DirectX::XMFLOAT3& minimum,
         const DirectX::XMFLOAT3& maximum, DirectX::FXMMATRIX localToWorld,
         std::span<const DirectX::XMFLOAT4> planes, float worldMargin, float localPadding = .15f)
@@ -98,6 +110,7 @@ namespace SceneVisibility
         return true;
     }
 
+    // 上の判定を影の受光範囲用に包んだもの。
     inline bool IntersectsDirectionalReceiverVolume(const DirectX::XMFLOAT3& minimum,
         const DirectX::XMFLOAT3& maximum, DirectX::FXMMATRIX localToWorld,
         const DirectionalReceiverVolume& volume, float worldMargin)
@@ -110,8 +123,10 @@ namespace SceneVisibility
 
 
 
+    // 視錐台の6平面。行列から作り、使い回す。
     using ClipPlanes = std::array<DirectX::XMVECTOR, 6>;
 
+    // localToClipから6平面を取り出す。座標系は行列が決める。
     inline ClipPlanes BuildClipPlanes(DirectX::FXMMATRIX localToClip)
     {
 
@@ -121,6 +136,7 @@ namespace SceneVisibility
             columns.r[3] + columns.r[1], columns.r[3] - columns.r[1], columns.r[2], columns.r[3] - columns.r[2]};
     }
 
+    // AABBが視錐台と交わるか。非有限値はtrue（描く側）に倒す。
     inline bool IntersectsClipVolume(const DirectX::XMFLOAT3& minimum,
         const DirectX::XMFLOAT3& maximum, const ClipPlanes& planes, float localPadding = .15f)
     {
@@ -148,6 +164,7 @@ namespace SceneVisibility
         return IntersectsClipVolume(minimum, maximum, BuildClipPlanes(localToClip), localPadding);
     }
 
+    // AABBの最も手前の深度。手前から描く並び替えの材料。壊れた値は-FLT_MAX。
     inline float NearestDepth(const DirectX::XMFLOAT3& minimum,
         const DirectX::XMFLOAT3& maximum, DirectX::FXMMATRIX localToClip)
     {

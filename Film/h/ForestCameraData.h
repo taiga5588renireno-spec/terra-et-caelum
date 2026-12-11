@@ -1,3 +1,12 @@
+// ============================================================
+// ファイル: ForestCameraData.h
+// 森林のカメラの動きを数値で持つ表。川辺から上がって森を見渡す18秒の動き。
+// 決めたカメラ位置を通る係数にしてあるので、動きを変えるときは表ごと作り直す。
+// 単位は秒とメートル、座標はx, y, zの順。Timesは区間ごとに{開始秒, 長さ秒}。
+// Eye / TargetCoefficientsは区間ごとに5次多項式の係数6個で、区間内の進み具合u（0〜1）で評価する。
+// Referencesは評価結果の照合用。動きを変えたら一緒に作り直さないと自己テストが落ちる。
+// 並びは時刻順で、TimesとCoefficientsは同じ添字の区間を指す。
+// ============================================================
 #pragma once
 
 
@@ -38,6 +47,7 @@ inline constexpr float ForestCameraTargetCoefficients[][6][3] = {
 };
 inline constexpr unsigned ForestCameraSegmentCount = 7u;
 
+// 照合用1点。time秒のときのeye / targetと、焦点距離（メートル）。
 struct ForestCameraReference { float time; float eye[3], target[3]; float focus; };
 inline constexpr ForestCameraReference ForestCameraReferences[] = {
     {0.0f, {0.0f, 1.35f, -2.0f}, {1.2f, 0.5f, 7.0f}, 9.11934756f},

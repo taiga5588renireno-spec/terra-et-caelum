@@ -1,4 +1,10 @@
-﻿// 撮影・書き出しと操作の自己テスト。確認用の入口を本編の再生から分けておく。
+﻿// ============================================================
+// ファイル: ExportTools.cpp
+// 撮影・書き出しと操作の自己テスト。確認用の入口を本編の再生から分けておく。
+// 普段見せる再生を、確認の都合で変えないため。
+// ============================================================
+
+// 撮影・書き出しと操作の自己テスト。確認用の入口を本編の再生から分けておく。
 
 #include "AppShared.h"
 #include "AudioTrack.h"
@@ -18,6 +24,9 @@
 
 namespace App
 {
+	// ---- 素材と書き出し先 ----
+	// 仕様: 音素材のフォルダを返す。見つからなければ例外。
+	// 前提: 配布先でも実行ファイルの隣に素材が置かれていること。
 	// 素材の場所は実行ファイル基準で探す。起動するフォルダに左右されると、配った先で音だけ消える。
 	std::filesystem::path AudioFolder()
 	{
@@ -28,6 +37,9 @@ namespace App
 		return std::filesystem::path(executable).parent_path() / L"Assets" / L"Audio";
 	}
 
+	// 撮影画像の保存先を返す。指定があればそれを、無ければ実行ファイル隣のcaptures配下を使う。
+	// 仕様: 保存先フォルダはここで作る。画像ファイル自体を書くのはRenderer側。
+	// 失敗時: 実行ファイルの場所が取れなければ例外。黙って別の場所へ書かない。
 	std::wstring PortfolioCapturePath()
 	{
 
@@ -62,6 +74,11 @@ namespace App
 		return std::wstring(absolutePath, absoluteLength);
 	}
 
+	// ---- 書き出し ----
+	// 仕様: requestedFolderへframeCount枚のPNGと、時刻・音量の表、進捗、要約を書く。
+	// 所有権: g_renderer/g_sequenceはApp共有の借り物。書き出しが終わるまでMain側が生きている前提。
+	// ファイルはこの関数が開いて閉じる。失敗したら進捗にfailedを残して例外を投げ直す。
+	// 前提: 出力先は新規か空のフォルダ。前の書き出しを上書きで潰さない。
 	// 氷の場面を1コマずつ書き出す。実時間で再生せず、時刻を固定して進めるので、重くても欠けずに残せる。
 	void RunIceExport(const std::filesystem::path& requestedFolder, unsigned frameCount,
 		QualityPreset quality, bool transitionsEnabled)
@@ -69,6 +86,7 @@ namespace App
 		constexpr unsigned fps = 60;
 		const auto folder = std::filesystem::absolute(requestedFolder).lexically_normal();
 
+		// 前の成果物が混ざると、どれが今回の絵か分からなくなる。空でなければ止める。
 		if (std::filesystem::exists(folder) &&
 			(!std::filesystem::is_directory(folder) || !std::filesystem::is_empty(folder)))
 			throw std::runtime_error("ICE export requires a new or empty output folder.");
@@ -166,6 +184,10 @@ namespace App
 		}
 	}
 
+	// ---- 操作の自己テスト ----
+	// 仕様: 実際にキーとマウスを送り、止める・見回す・戻す・再生し直す・閉じるまでを確認する。
+	// 所有権: windowは借り物だが、最後のExit確認で窓が閉じる所まで含む。呼び側は閉じた前提で後片付けする。
+	// 失敗時: 期待と違えば例外。証拠画像はevidenceFolderへ残す。
 	// 操作が壊れていないか、実際にキーを送って確かめる。見た目だけ合っていても、止める・戻すが効かなければ作品にならない。
 	void RunMenuSelfTest(HWND window, const std::filesystem::path& evidenceFolder)
 	{

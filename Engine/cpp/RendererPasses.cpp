@@ -1,4 +1,10 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: RendererPasses.cpp
+// RendererPasses.cpp：毎フレームのコマンド記録担当。影・反射・メイン・空・水・雲などを順に積む。
+// 資源を作るのは RendererDevice.cpp 側。ここでは作り直さず、状態遷移と描画の絞り込みに集中する。
+// 重い所は、描く前に落とす／状態変更を減らす／計測できるようにする、の3つで対処している。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "Renderer.h"
 #include "RiverFlowData.h"
 #include "PostProcess.h"
@@ -42,9 +48,9 @@ using namespace RendererDetail;
 #include "RendererFrameContext.h"
 
 
-// RendererPasses.cpp：毎フレームのコマンド記録担当。影・反射・メイン・空・水・雲などを順に積む。
-// 資源を作るのは RendererDevice.cpp 側。ここでは作り直さず、状態遷移と描画の絞り込みに集中する。
-// 重い所は、描く前に落とす／状態変更を減らす／計測できるようにする、の3つで対処している。
+// ---- 描画の結び付けと絞り込み ----
+// シーン描画の共通設定をコマンドリストへ積み、後段が使うアドレス類を返す。
+// 戻り値は値の写しだけで資源は所有しない。コマンドリストが記録中の前提で呼ぶ。
 Renderer::DrawBindings Renderer::BindScenePipelineState()
 {
 
@@ -177,6 +183,8 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 
 
 // 絞り込み済みの描画を実際に積む所。CPU時間は可視判定と記録で分けて測る。
+// 絞り込み済みの描画を積む。contextとpreparedは借り物で、記録が終わるまで生きている前提。
+// bindingsのnextDrawSlotを進めながらドロー定数を書くので、同じbindingsを使い回さない。
 void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderContext& context,
 	const PreparedScene& prepared, DrawBindings& bindings, ScenePass pass, UINT shadowPass)
 {
@@ -423,6 +431,9 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 
 
 // 影マップは描く前に深度書き込みへ、終わったら読み取りへ戻す。状態の戻し忘れが一番分かりにくい壊れ方をする。
+// ---- 各パスの記録 ----
+// 影マップへ描いて、終わったら読み取り状態へ戻す。戻し忘れると後段のライティングで読めない。
+// 資源の所有はRenderer側で、ここでは状態遷移と記録だけを行う。
 void Renderer::RecordShadowPass(const RenderContext& context, const PreparedScene& prepared, DrawBindings& bindings)
 {
 	GpuEventScope shadowEvent(m_commandList.Get(),"Shadow maps");
@@ -523,6 +534,8 @@ void Renderer::RecordAtmospherePass(const SequenceFrame& frame, const RenderCont
 
 
 // メインと平面反射は同じ遅延描画を使い回す。違うのはカメラ・描画先・解像度だけに寄せる。
+// メインと平面反射で共通の遅延描画。描画先と深度は引数で切り替える借り物。
+// GBufferと描画先は、終わる時に読み取り状態へ戻して次のパスへ渡す。
 void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContext& context,
 	const PreparedScene& prepared, DrawBindings& bindings, bool reflectionPass, bool geometryOnly)
 {
@@ -627,6 +640,8 @@ void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContex
 
 
 // 水は反射・屈折・影・環境をまとめて受ける専用パス。川の見た目はここで決まる。
+// 水専用パスへ材料を渡して記録させる。waterObjectは借り物で、記録中だけ有効。
+// 反射や深度の資源はRenderer所有で、水側はSRVで借りるだけ。
 void Renderer::RecordWaterPass(const SequenceFrame& frame, const RenderContext& context, const SceneObject& waterObject)
 {
 	GpuEventScope waterEvent(m_commandList.Get(),"Water optics");
@@ -681,6 +696,8 @@ void Renderer::RecordWaterPass(const SequenceFrame& frame, const RenderContext& 
 
 
 // 雲海はレイマーチングで描く一番重い所。Preview 1080pで3.39ms（RTX 3050 Laptop）が今の実測。
+// 雲パスへ今の条件を渡して記録させる。履歴を使うかどうかはここで決める。
+// 雲側の資源は雲オブジェクト所有で、ここでは作り直さない。
 void Renderer::RecordCloudPass(const SequenceFrame& frame, const RenderContext& context)
 {
 	GpuEventScope cloudEvent(m_commandList.Get(),"Volumetric cloud");
@@ -750,6 +767,8 @@ void Renderer::RecordCloudPass(const SequenceFrame& frame, const RenderContext& 
 }
 
 
+// 粒子パスへ条件を渡す。rainParticlesで雨か通常かを切り替える。
+// 粒子バッファは粒子オブジェクト所有。深度は借り物として渡す。
 void Renderer::RecordParticlePass(const SequenceFrame& frame, const RenderContext& context, bool rainParticles)
 {
 	GpuEventScope particleEvent(m_commandList.Get(),"GPU particles");
@@ -815,6 +834,8 @@ void Renderer::RecordParticlePass(const SequenceFrame& frame, const RenderContex
 
 
 // 最後にHDRから表示用へ変換する。露出やブルームなど、場面ごとの絵作りはここへ集める。
+// 最後の変換を記録し、深度を次フレームが使える状態へ戻して終える。
+// 出力先は借り物で、所有は呼び出し側。
 void Renderer::RecordPostProcessPass(const SequenceFrame& frame, const RenderContext& context,
 	D3D12_CPU_DESCRIPTOR_HANDLE output)
 {

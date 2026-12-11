@@ -1,4 +1,10 @@
-﻿// 窓の見せ方と入力の受け口。タイトルは枠なし、本編は操作できる窓として切り替える。
+﻿// ============================================================
+// ファイル: AppWindow.cpp
+// 窓の見せ方と入力の受け口。タイトルは枠なしで絵だけ見せ、本編は操作できる窓にする。
+// Enterで本編へ入る入口もここ。描画と音の実体は持たない。
+// ============================================================
+
+// 窓の見せ方と入力の受け口。タイトルは枠なし、本編は操作できる窓として切り替える。
 
 #include "AppShared.h"
 
@@ -14,6 +20,9 @@
 
 namespace App
 {
+	// ---- 窓の大きさと見せ方 ----
+	// 仕様: width/heightは窓のクライアント寸法。戻り値は実際に描く内部解像度。
+	// 前提: どちらも0でないこと。プレビュー制限が無効ならそのまま返す。
 	// プレビューだけ描画を抑える。窓の大きさと内部解像度を分けて、重さで見た目確認が止まらないようにする。
 	std::pair<UINT, UINT> PlaybackRenderSize(UINT width, UINT height)
 	{
@@ -29,6 +38,10 @@ namespace App
 			std::max(1u, static_cast<UINT>(height * scale))};
 	}
 
+	// 仕様: enabledで枠なし表示へ／通常の窓へ切り替える。同じ状態なら何もしない。
+	// 所有権: windowはMainが作った本窓の借り物。ここでは閉じない。
+	// 失敗時: モニタ情報や元の配置が取れなければ、見た目を変えずに帰る。
+	// 順番: 枠なしにする前に元の位置とスタイルを覚える。戻すときに要る。
 	// タイトルは枠なしで見せたい。ただし戻すときに元の窓へ帰れるよう、位置とスタイルを先に覚える。
 	void SetBorderlessOutput(HWND window, bool enabled)
 	{
@@ -63,6 +76,9 @@ namespace App
 		++g_displayModeRevision;
 	}
 
+	// 仕様: frameは今見せている場面の状態。題名へ場面・時刻・操作を出す。
+	// 所有権: g_rendererはApp共有の実体への借り物。計測値はその場で読むだけで保持しない。
+	// 前提: タイトル中は何もしない。絵の上に文字を増やしたくないため。
 	// 窓の題名に状態を出す。画面を汚さずに、今どこを再生していて何が重いか分かるようにする。
 	void UpdateWindowCaption(HWND window, const SequenceFrame& frame)
 	{
@@ -135,6 +151,9 @@ namespace App
 			g_resumePlayback = true;
 		}
 
+		// 押した位置にあるメニュー項目を返す。無ければNone。
+		// 仕様: x/yはクライアント座標。計測中やメニュー無効時は常にNone。
+		// 所有権: windowとg_rendererは借り物。判定だけして状態は変えない。
 		CinematicMenu::Action MenuActionAt(HWND window, int x, int y)
 		{
 			RECT client{};
@@ -148,6 +167,11 @@ namespace App
 		}
 	}
 
+	// ---- シーン編集への入口 ----
+	// 仕様: 編集窓を開き、再生は止めておく。既に開いていれば何もしない。
+	// 所有権: g_renderer/g_sequence/g_sceneLayout/g_sceneMapはApp共有の実体。
+	// ここは参照を渡すだけなので、編集窓が開いている間はMain側が生きている前提。
+	// 失敗時: 保存済み配置が読めなくても警告を出して編集自体は開く。
 	// 編集に入るときはタイトルを抜けて本編側へ寄せる。見ていた森林の続きから触れるようにする。
 	void OpenSceneEditor(HWND window)
 	{
@@ -180,6 +204,10 @@ namespace App
 		UpdateCameraMode(window);
 	}
 
+	// ---- 入力の受け口 ----
+	// 仕様: 本窓のメッセージ処理。タイトル中はEnter（本編開始）とEsc以外を捨てる。
+	// 所有権: windowはMain所有。WM_DESTROYでは性能窓と編集窓を先に閉じてから終了を通知する。
+	// Rendererと音の後片付けはMain側。ここで実体を消さない。
 	// 入力の受け口。タイトル中はEnterで本編へ、それ以外は再生操作と確認用キーに分ける。
 	LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
@@ -285,6 +313,8 @@ namespace App
 		case WM_SYSKEYUP:
 			if (g_freeCameraActive) SetCameraKey(wParam, false);
 			break;
+		// キーの振り分け。長押しの繰り返しで開始・一時停止が二重に走らないよう見る。
+		// 順番: 確認用キー（枠なし・性能窓・編集）を先に処理し、次にタイトル判定、最後に再生操作。
 		case WM_KEYDOWN:
 
 			if (wParam == VK_F11 && g_renderer && !g_unattended && !g_liveProfileActive)
@@ -381,6 +411,7 @@ namespace App
 				return 0;
 			}
 			break;
+		// 子の窓を先に閉じる。本窓だけ消えて計測窓や編集窓が残る形にしない。
 		case WM_DESTROY:
 			if (g_performanceWindow) DestroyWindow(g_performanceWindow);
 			g_sceneMap.Close();

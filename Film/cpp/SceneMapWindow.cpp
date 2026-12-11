@@ -1,4 +1,10 @@
-﻿#include "SceneMapWindow.h"
+﻿// ============================================================
+// ファイル: SceneMapWindow.cpp
+// 配置を上から見て直す編集窓。川辺の木や氷の壁など、置いた物の位置を目で見て動かすため。
+// 本編の画面とは分けて、直す作業で映像の見え方を汚さない。
+// ============================================================
+
+#include "SceneMapWindow.h"
 
 #include "Renderer.h"
 
@@ -12,6 +18,7 @@
 #include <stdexcept>
 #include <string_view>
 
+// ---- 地図の見た目と部品 ----
 namespace
 {
     constexpr wchar_t MapClass[] = L"FragmentsSceneMap";
@@ -28,12 +35,15 @@ namespace
     constexpr COLORREF Marker = RGB(104, 177, 190);
     constexpr COLORREF Selected = RGB(255, 190, 103);
 
+    // 地図を描く範囲。上の操作部品と下の状態表示を避ける。
     RECT MapRect(const RECT& client)
     {
 
         return {18, 86, std::max(19L, client.right - 18), std::max(87L, client.bottom - 60)};
     }
 
+    // 地図の縮尺。縦横で小さい方に合わせ、形を潰さない。
+    // 前提: width/depthは0でないこと。
     float MapScale(const RECT& rect, float width, float depth)
     {
 
@@ -42,6 +52,8 @@ namespace
         return std::min(pixelsPerMetreX, pixelsPerMetreZ);
     }
 
+    // 操作部品を1つ足す。所有権は親窓に付き、親が閉じれば一緒に消える。
+    // 仕様: idはボタンや選択欄を見分ける番号。戻り値は借り物のハンドル。
     HWND AddControl(HWND parent, const wchar_t* kind, const wchar_t* text, DWORD style,
         int x, int id, int width, int height, int y = 16)
     {
@@ -53,6 +65,11 @@ namespace
     }
 }
 
+// ---- 編集窓の開閉 ----
+// 開いていれば閉じ、閉じていれば開く。
+// 仕様: ownerは本窓。renderer/sequence/layoutは参照で受け取り、ポインタとして借りるだけ。
+// 所有権: 借りた実体はMain側が持つ。編集窓が開いている間は生きている前提で、ここでは消さない。
+// 失敗時: 窓が作れなければ開かないまま帰る。呼び側はIsOpenで確かめる。
 void SceneMapWindow::Toggle(HWND owner, Renderer& renderer, CinematicSequence& sequence, SceneLayout& layout, bool visible)
 {
 
@@ -82,12 +99,17 @@ void SceneMapWindow::Toggle(HWND owner, Renderer& renderer, CinematicSequence& s
     }
 }
 
+// 編集窓を閉じる。開いていなければ何もしない。
+// 順番: 閉じた通知は窓が消える途中で本窓へ届く。再生を戻す判断は本窓側がする。
 void SceneMapWindow::Close()
 {
 
     if (m_window) DestroyWindow(m_window);
 }
 
+// 窓の生成時にこの実体を結び付け、以後のメッセージをOnMessageへ渡す。
+// 所有権: 結び付けは借り物。実体はMain側にあり、窓より長く生きる前提。
+// 失敗時: 結び付けが無い窓では既定処理へ回す。
 LRESULT CALLBACK SceneMapWindow::WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
 
@@ -109,6 +131,10 @@ LRESULT CALLBACK SceneMapWindow::WindowProcedure(HWND window, UINT message, WPAR
     return map->OnMessage(message, wParam, lParam);
 }
 
+// ---- 編集窓の操作 ----
+// 仕様: 場面の切替、保存、選択、ドラッグ、拡大縮小、キーでの微調整を受け持つ。
+// 前提: 開いた時点で再生は止める。動く画の上で位置を直すと、どこを直したか分からなくなるため。
+// 所有権: 描画用の裏画面はこの処理の中で作って消す。外へ持ち出さない。
 LRESULT SceneMapWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
@@ -257,6 +283,9 @@ LRESULT SceneMapWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
     return DefWindowProcW(m_window, message, wParam, lParam);
 }
 
+// 編集する場面を切り替え、その場面の見やすい時刻で止める。
+// 仕様: 森林のみ表示中や範囲外の番号では何もしない。
+// 順番: 時刻を移す→止める→物の一覧を取り直す→本窓へ知らせる。自由カメラの判定を合わせるため。
 void SceneMapWindow::SetStage(int index)
 {
     if (index < 0 || index >= static_cast<int>(StageNames.size()) || m_sequence->ForestOnly()) return;
@@ -272,6 +301,8 @@ void SceneMapWindow::SetStage(int index)
     SendMessageW(m_owner, StageChangedMessage, 0, 0);
 }
 
+// 物とカメラが全部入るよう地図の中心と広さを決め直す。
+// 前提: 物の一覧が今の場面のものであること。場面を変えたら取り直してから呼ぶ。
 void SceneMapWindow::Refit()
 {
     const auto stage = m_sequence->CurrentFrame().stage;
@@ -292,6 +323,9 @@ void SceneMapWindow::Refit()
     m_mapDepth = std::max(minimumSize, (maxZ - minZ) * 1.18f);
 }
 
+// 地図を描く。格子、カメラの軌道、物の点、選択中の名前と位置。
+// 仕様: dcは呼び側が用意した描画先の借り物。ここでは閉じない。状態も変えない。
+// 意図: カメラがどこを通るか見えないと、直した位置が画に入るか判断できない。
 void SceneMapWindow::Draw(HDC dc, const RECT& client) const
 {
     SetDCBrushColor(dc, Background);
@@ -387,6 +421,9 @@ void SceneMapWindow::Draw(HDC dc, const RECT& client) const
     label(18, client.bottom - 40, status.str());
 }
 
+// 押した位置に一番近い物を選ぶ。遠ければ選択を外す。
+// 仕様: 選べたらドラッグ開始として掴む。掴んだら離すまでマウスをこの窓が受け取る。
+// 前提: mouseはクライアント座標。
 void SceneMapWindow::Select(POINT mouse)
 {
     RECT client{};
@@ -419,6 +456,8 @@ void SceneMapWindow::Select(POINT mouse)
     InvalidateRect(m_window, nullptr, FALSE);
 }
 
+// ドラッグ量を地図の縮尺で世界の量へ直し、ずらしへ足す。
+// 前提: 選択中の物があること。開始時のずらしを基準にするので、途中で縮尺が変わっても跳ばない。
 void SceneMapWindow::Drag(POINT mouse)
 {
     RECT bounds{};
@@ -434,6 +473,9 @@ void SceneMapWindow::Drag(POINT mouse)
     Nudge(requestedX - current.x, 0.0f, requestedZ - current.z);
 }
 
+// 選択中の物を少し動かす。空の場面は広いので、許す量も大きくする。
+// 仕様: 動かせたら未保存として印を付ける。範囲外へは出さない。
+// 前提: 選択中の物があること。
 void SceneMapWindow::Nudge(float dx, float dy, float dz)
 {
     auto& model = m_objects[*m_selected];
@@ -456,6 +498,8 @@ void SceneMapWindow::Nudge(float dx, float dy, float dz)
     InvalidateRect(m_window, nullptr, FALSE);
 }
 
+// 今のずらしを保存する。
+// 失敗時: 画面に理由を出し、未保存の印は残す。保存できたつもりにしない。
 void SceneMapWindow::Save()
 {
     try
@@ -471,6 +515,10 @@ void SceneMapWindow::Save()
     InvalidateRect(m_window, nullptr, FALSE);
 }
 
+// ---- 自己テスト ----
+// 全場面で、選ぶ・ドラッグする・高さを変える・保存して読み直すまでを実際に操作して確かめる。
+// 仕様: evidenceへ保存ファイルの証拠を残す。期待と違えば例外。
+// 所有権: renderer/sequence/layoutは借り物。終わった後の窓の後片付けは呼び側。
 void SceneMapWindow::VerifyEdits(const std::filesystem::path& evidence)
 {
 

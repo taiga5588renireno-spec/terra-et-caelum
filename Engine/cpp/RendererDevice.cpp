@@ -1,4 +1,11 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: RendererDevice.cpp
+// RendererDevice.cpp：デバイス・スワップチェーン・描画先・パイプライン・バッファの初期化担当。
+// 毎フレームのコマンド記録は RendererPasses.cpp 側。ここで作った資源がその前提になる。
+// 初期化は同期してよい代わりに、失敗したら場所が分かる形で止める。
+// 起動の土台。GPU選びを間違えると内蔵GPUで重くなって、計測も作品の評価もずれる。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "Renderer.h"
 #include "RiverFlowData.h"
 #include "PostProcess.h"
@@ -41,10 +48,10 @@ using namespace DirectX;
 using namespace RendererDetail;
 
 
-// RendererDevice.cpp：デバイス・スワップチェーン・描画先・パイプライン・バッファの初期化担当。
-// 毎フレームのコマンド記録は RendererPasses.cpp 側。ここで作った資源がその前提になる。
-// 初期化は同期してよい代わりに、失敗したら場所が分かる形で止める。
-// 起動の土台。GPU選びを間違えると内蔵GPUで重くなって、計測も作品の評価もずれる。
+// ---- デバイスとスワップチェーン ----
+// windowは借り物で、スワップチェーンが生きている間ウィンドウも生きている前提。
+// 作った資源は全部RendererのComPtrが所有する。失敗は例外で止める。
+// displayPacingが有効な時だけ、表示待ち用のイベントを持つ。イベントの所有はRenderer側。
 void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bool displayPacing)
 {
 #if defined(_DEBUG)
@@ -182,6 +189,8 @@ void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bo
 }
 
 
+// スワップチェーンのバッファをComPtrで保持し、RTVを張る。
+// バッファはスワップチェーン所有なので、作り直す前に保持分を手放す必要がある（Resize側）。
 void Renderer::CreateRenderTargets()
 {
 	for (UINT index = 0; index < FrameCount; ++index)
@@ -195,6 +204,9 @@ void Renderer::CreateRenderTargets()
 
 
 // 深度はR32_TYPELESSで作り、DSVではD32として書く。後でライティング側から深度として読むため。
+// ---- 描画先と深度 ----
+// 深度の所有はm_depthBuffer。DSVヒープは初回だけ作って使い回す。
+// 作り直す時は、旧深度をGPUが読み終わっている前提で呼ぶ。
 void Renderer::CreateDepthBuffer()
 {
 
@@ -317,6 +329,8 @@ void Renderer::CreateReflectionTargets()
 
 // SRVテーブルは「通常／反射」×マテリアル分を先に全部作る。描画中はテーブルの先頭をずらすだけで切り替える。
 // 川底のテクスチャだけ地形マテリアルから引く。川の見た目は地形側の素材と揃えたいため。
+// SRVは資源を所有しない。指す先のテクスチャやGBufferが生きている間だけ有効なので、
+// 資源を差し替えたらテーブルも張り直す。
 void Renderer::CreateSceneDescriptorTables()
 {
 	const UINT stride = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -385,6 +399,8 @@ void Renderer::CreateSceneDescriptorTables()
 }
 
 // 品質変更は影マップを作り直すので、先にGPUを止める。古い資源を参照している空と水も張り直す。
+// 品質変更の入口。同じ品質なら何もしない。
+// 先にGPUの完了を待ってから影マップを作り直し、影を指す空と水も張り直す。
 void Renderer::SetQuality(QualityPreset preset)
 {
 	if (preset == m_quality) return;
@@ -399,6 +415,8 @@ void Renderer::SetQuality(QualityPreset preset)
 
 
 // 影は方向光カスケード・スポット・ポイントライトの6面。解像度は品質プリセットで決める。
+// 影マップの所有はRenderer側のComPtr。作り直しでは旧資源をResetしてから作るので、
+// 呼ぶ前にGPUが旧影マップを読み終わっている前提。DSVの枠位置は固定の並び。
 void Renderer::CreateShadowMaps()
 {
 	const ShadowQuality quality = GetShadowQuality(m_quality);
@@ -445,6 +463,9 @@ void Renderer::CreateShadowMaps()
 
 
 // ルートシグネチャはフレーム定数・SRVテーブル・ドロー定数の3つに絞る。描画ごとの差し替えを少なくしたい。
+// ---- パイプライン ----
+// ルートシグネチャとPSOを作る。シェーダのblobは生成時だけ持ち、作ったら解放してよい。
+// 失敗は例外。半端なパイプラインで描画へ進まない。
 void Renderer::CreatePipeline()
 {
 
@@ -645,6 +666,8 @@ void Renderer::CreatePipeline()
 }
 
 
+// ---- バッファ転送 ----
+// 手続き生成の形状をGPUへ上げる。頂点数と索引数はここで確定し、描画側が前提にする。
 void Renderer::CreateMeshBuffers()
 {
 	const ProceduralGeometry geometry = BuildProceduralGeometry();
@@ -662,6 +685,10 @@ void Renderer::CreateMeshBuffers()
 
 
 // アップロード用からGPU側のバッファへコピーする。初期化時だけ同期して、描画中は触らない。
+// geometryは借り物で、関数が終わるまで生きている前提。
+// 出来上がったバッファの所有は引数のComPtrへ移る。アップロード用は関数内の所有で、
+// コピーの完了を待ってから戻るので、戻った時点で描画に使えて、アップロード用も解放してよい。
+// Mapした領域はUnmapしてからコピーを積む。
 void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
 	ComPtr<ID3D12Resource>& vertexBuffer, ComPtr<ID3D12Resource>& indexBuffer, bool usePackedVertices,
 	DXGI_FORMAT indexFormat)
@@ -733,6 +760,7 @@ void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
 
 
 // チェッカーは素材が無くてもUVとマテリアルの割り当てを確認できるように置く。見た目の本命ではない。
+// チェッカーの所有はm_texture。転送用バッファは関数内の所有で、完了を待ってから戻る。
 void Renderer::CreateCheckerTexture()
 {
 	std::vector<std::uint8_t> pixels(TextureWidth * TextureHeight * 4);
@@ -809,6 +837,9 @@ void Renderer::CreateCheckerTexture()
 
 
 // フレーム定数はフレーム分をマップしっぱなしにする。毎フレームMapし直す手間と、GPUとの競合を避けるため。
+// フレーム定数と軌跡バッファはフレーム分をMapしっぱなしにする。
+// m_mapped〜は対応するComPtrが生きている間だけ有効で、UnmapはRendererの破棄時。
+// 書く枠はフレームで分けるので、その枠をGPUが読み終わってから書く前提。
 void Renderer::CreateFrameConstants()
 {
 	const D3D12_HEAP_PROPERTIES uploadHeap = HeapProperties(D3D12_HEAP_TYPE_UPLOAD);
@@ -828,6 +859,8 @@ void Renderer::CreateFrameConstants()
 
 
 // 初期化のコピー完了を待つためだけの同期。毎フレームの描画で使うとCPUとGPUが直列になってしまう。
+// 積んだコマンドを実行して、フェンスで完了まで待つ。初期化と転送専用。
+// 待つためのイベントはRenderer所有。毎フレームの描画では使わない。
 void Renderer::SubmitAndWait()
 {
 

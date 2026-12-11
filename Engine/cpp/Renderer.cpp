@@ -1,7 +1,10 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: Renderer.cpp
 // 1フレームの流れを決める場所。影・反射・本編・水・空/雲・ポストの順序と、
 // その前段のシーン確定・カメラ確定・定数詰めを受け持つ。
 // 個別のパスの記録やデバイス生成はRendererPasses / RendererDevice側にある。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "Renderer.h"
 #include "RiverFlowData.h"
 #include "PostProcess.h"
@@ -121,6 +124,8 @@ namespace
 }
 
 // 生成順は依存順。後段のパスが前段の資源を掴むので、ここを入れ替えない。
+// 所有権: 資源はRendererのComPtr、各パスはunique_ptrで持つ。windowは借り物で、
+// スワップチェーンが生きている間ウィンドウも生きている前提。生成順は依存順で変えない。
 Renderer::Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu,
 	bool titlePresentation, bool displayPacing)
 	: m_width(width), m_height(height)
@@ -239,6 +244,8 @@ D3D12_CPU_DESCRIPTOR_HANDLE Renderer::BackBufferRtv() const
 
 // 本編の入口。まず前回このスロットを使ったGPU処理の完了を待ち、待ち時間も計測に残す。
 // 待ちが長いのか記録が長いのか分からないと、直す場所を間違える。
+// 前提: freeCameraは記録が終わるまで生きている借り物（null可）。
+// フレーム枠のアロケータと定数は、GPUがその枠を読み終わってから再利用する。
 void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 {
 	using Clock = std::chrono::steady_clock;
@@ -885,6 +892,8 @@ std::array<std::uint64_t,2> Renderer::CloudHistoryCounts() const { return m_clou
 
 // サイズ依存の資源は全部作り直す。1つでも古い寸法が残ると描画が崩れる。
 // 履歴も捨てる。解像度が変わった前フレームは参照できない。
+// 前提: 先にGPUの完了を待ってから旧資源を手放す。各パスへは新しい借り物を張り直す。
+// スワップチェーンのバッファ保持を手放してから作り直す順を崩さない。
 void Renderer::Resize(UINT width, UINT height)
 {
 	if (width == 0 || height == 0 || (width == m_width && height == m_height))
@@ -920,6 +929,8 @@ void Renderer::Resize(UINT width, UINT height)
 }
 
 
+// フェンスをSignalして完了まで待つ。資源の作り直しと破棄の前だけに使う。
+// 毎フレーム使うとCPUとGPUが直列になる。
 void Renderer::WaitForGpu()
 {
 	if (!m_commandQueue || !m_fence)
@@ -938,6 +949,7 @@ void Renderer::WaitForGpu()
 
 
 // 待つのはこのスロットの分だけ。GPU全体を止めるとフレームが重なって進めなくなる。
+// そのフレーム枠のフェンスが届くまで待つ。枠を再利用する前の前提条件。
 void Renderer::WaitForFrame(UINT frameIndex)
 {
 

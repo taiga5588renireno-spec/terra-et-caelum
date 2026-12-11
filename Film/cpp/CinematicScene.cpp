@@ -1,4 +1,10 @@
-﻿#include "CinematicScene.h"
+﻿// ============================================================
+// ファイル: CinematicScene.cpp
+// 地と空のシーン側。何を置くかと、カメラをどう動かすかだけを決める。描画そのものはエンジン側。
+// 川辺の静けさから雲海の広がり、嵐の緊張感へつなぐ画の流れを作る。値は見た目で決めたものが多いので、直すときは前後のシーンと並べて見る。
+// ============================================================
+
+#include "CinematicScene.h"
 #include "ForestCameraData.h"
 
 #include <algorithm>
@@ -10,6 +16,8 @@ using namespace DirectX;
 // 描画そのものはエンジン側。ここでは川辺の静けさから雲海の広がり、嵐の緊張感へつなぐ画の流れを作る。
 // 値は見た目で決めたものが多いので、直すときは前後のシーンと並べて見る。
 
+// ---- 部品の組み立て ----
+// 仕様: ここで作る形状は呼び側のProceduralGeometryへ足していく。所有権は呼び側に残る。
 namespace
 {
 	constexpr XMFLOAT4 White{1, 1, 1, 1};
@@ -85,6 +93,8 @@ namespace
 		return {{color.x, color.y, color.z, 1}, {roughness, metallic, 1, emissive}, kind};
 	}
 
+	// 物を1つ置く。idは編集や配置の上書きで同じ物を指すための安定した番号。
+	// 仕様: sceneへ足すだけ。影と反射に入れるかどうかもここで決める。
 	void Object(SceneSnapshot& scene, std::uint32_t id, PrimitiveMesh mesh, FXMMATRIX world,
 		SceneMaterial material, bool shadow = true, bool reflection = true)
 	{
@@ -94,6 +104,7 @@ namespace
 		scene.objects.push_back(object);
 	}
 
+	// 中心と半分の大きさで箱を置く。大きさの書き方をそろえて、配置を読み返しやすくする。
 	void Box(SceneSnapshot& scene, std::uint32_t id, XMFLOAT3 center, XMFLOAT3 halfExtent,
 		SceneMaterial material, bool shadow = true)
 	{
@@ -260,6 +271,8 @@ namespace
 		}
 	}
 
+	// 草は細い三角を数枚散らす。近くで見ても地面がむき出しにならない程度で止める。
+	// 仕様: x/zの地面の高さに合わせる。種が同じなら同じ向き・高さになる。
 	void ForestGrass(ProceduralGeometry& geometry, float x, float z, std::uint32_t seed)
 	{
 
@@ -282,10 +295,14 @@ namespace
 	}
 }
 
+// ---- 森林 ----
+// 仕様: 戻り値は組み立て済みの形状一式。呼び側が保持し、描画側へ渡す。
 // 森はモデルを置くのではなく、ここで全部組み立てる。
 // 配置をコードで持つと、川の通り道を空けるとか、木の密度を寄せるとか、画の都合で直しやすい。
+// 森林全体の範囲。影や切り捨ての前提になるので、配置を広げたらここも合わせる。
 SceneBounds ForestSceneBounds() { return {{-42,-1,-26},{42,24,80}}; }
 
+// 仕様: 引数なし。同じ配置が毎回返る。重い組み立てなので、呼び側で保持して使い回す前提。
 ProceduralGeometry BuildForestGeometry()
 {
 	ProceduralGeometry forest;
@@ -397,8 +414,10 @@ ProceduralGeometry BuildForestGeometry()
 	return forest;
 }
 
+// ---- 素体と氷 ----
 // 箱・平面・球・カプセルの素体。技術デモと氷のリンクの部品はここから使い回す。
 // 面ごとに素材を変えた箱は、光の当たり方を確認するための物でもある。
+// 仕様: 引数なし。素体一式を値で返す。呼び側が保持する。
 ProceduralGeometry BuildProceduralGeometry()
 {
 
@@ -460,6 +479,7 @@ float IceContactPressure(float localTime, std::size_t blade)
 // スケートの軌道は時刻から位置と向きを出す。再生を止めても、同じ時刻なら同じ姿勢になる。
 // 左右の刃は別々に動かす。蹴る足は外へ開き、戻す足は少し浮かせる。
 // 跳躍の高さは滞空時間から出す。別に山なりを付けると、離陸と着氷の時刻とずれる。
+// 仕様: localTimeは氷の場面内の時刻。位置・向き・両刃の接地点を値で返す。状態は持たない。
 IceContactPose EvaluateIceContacts(float localTime)
 {
 	localTime = std::isfinite(localTime) ? std::clamp(localTime,0.0f,IceTrailLifetime) : 0.0f;
@@ -533,6 +553,7 @@ IceContactPose EvaluateIceContacts(float localTime)
 // 氷の跡は過去の刃の位置をつないで作る。線ではなく、幅のある溝として置く。
 // 接地が切り替わる時刻で区切らないと、跳躍の前後で跡がつながって見える。
 // 新しい跡ほど明るく、古い跡は氷になじませる。時間の流れを跡の濃さで見せる。
+// 仕様: localTimeまでの跡を値で返す。時刻を戻せば跡もその時刻の形に戻る。
 ProceduralGeometry BuildIceTrail(float localTime)
 {
 	ProceduralGeometry trail;
@@ -602,6 +623,10 @@ ProceduralGeometry BuildIceTrail(float localTime)
 	return trail;
 }
 
+// ---- シーンの切り替え ----
+// 仕様: stageとlocalTime（その場面の中の時刻）から、置く物と光を値で返す。
+// 所有権: 戻り値は呼び側の物。ここでは状態を持たないので、同じ時刻なら同じ画になる。
+// 前提: technicalDemoは光と影の確認用。通常の再生では立てない。
 // シーンごとに置く物を切り替える入口。雲と嵐は空そのものが主役なので、物は置かない。
 // ローカルの光も消す。嵐では雷が雲の内側を照らす光を主役にしたいから、余計な光を足さない。
 SceneSnapshot EvaluateScene(CinematicStage stage, float localTime, bool technicalDemo)
@@ -721,8 +746,12 @@ SceneSnapshot EvaluateScene(CinematicStage stage, float localTime, bool technica
 }
 
 
+// ---- カメラ ----
+// 仕様: 各カメラは場面内の時刻から位置と向きを値で返す。状態は持たない。
+// 前提: 時刻が範囲外でも端の画に寄せる。シークで飛んでも画が壊れないため。
 // カメラは刃を追いながら少しずつ回り込む。寄る所と引く所は、ショットのキーで時刻ごとに決めておく。
 // 跳ぶ前だけ右刃に寄る。離陸の瞬間を見せたいので、両刃の中心から視線を移して、着氷したら戻す。
+// 仕様: localTimeは氷の場面内の時刻。カメラ状態を値で返す。
 CameraState EvaluateIceCamera(float localTime)
 {
 	localTime = std::isfinite(localTime) ? std::clamp(localTime,0.0f,IceTrailLifetime) : 0.0f;
@@ -780,6 +809,7 @@ CameraState EvaluateIceCamera(float localTime)
 
 // 森のカメラは決めた軌道をなぞる。川辺を進む感じを、毎回同じ速度で再現したい。
 // 始点と終点は係数の丸めでずらさない。シーンのつなぎ目で画が跳ぶのを防ぐ。
+// 仕様: localTimeは森林の場面内の時刻。範囲外は端に寄せる。タイトルの森林とは別の軌道。
 CameraState EvaluateForestCamera(float localTime)
 {
 
@@ -814,6 +844,7 @@ CameraState EvaluateForestCamera(float localTime)
 // タイトルは川沿いを進みながら、最後に岸と葉へ寄る。
 // 最初から寄ると何の場所か分からない。まず開けた川辺を見せてから近づく。
 // 葉に寄るときは画角も狭める。近づくだけでは、寄った感じが出にくい。
+// 仕様: progressはタイトルの森林区間の進み具合。0〜1の外は端に寄せる前提で使う。
 CameraState EvaluateTitleForestCamera(float progress)
 {
 
@@ -913,12 +944,14 @@ CameraState EvaluateCloudCamera(float localTime)
 	return EvaluateAtmosphericCamera(CloudPositions,CloudTargets,{-1,6.5f,18},{1,12.5f,29},localTime,true);
 }
 
+// 嵐のカメラ。雲海の終わりから同じ流れで入る。切り替えた感じを出さず、空の荒れ方で緊張感を上げる。
 CameraState EvaluateStormCamera(float localTime)
 {
 
 	return EvaluateAtmosphericCamera(StormPositions,StormTargets,CloudPositions[2],CloudTargets[2],localTime,false);
 }
 
+// 嵐の後のカメラ。少し上がって引く。荒れた空を抜けた感じを距離で見せる。
 CameraState EvaluateAfterStormCamera(float localTime)
 {
 

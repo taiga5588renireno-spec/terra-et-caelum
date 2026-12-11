@@ -1,7 +1,10 @@
-﻿#include "GpuProfiler.h"
+﻿// ============================================================
+// ファイル: GpuProfiler.cpp
 // 担当範囲: 描画パスごとのGPU時間を測って、結果をフレーム単位で渡すところまで。
 // 重い所を感覚で決めると外すので、どのパスが何msかを見て最適化を判断できるようにする。
 // 測れない環境でも描画は止めず、理由だけ残して無効化する方針。
+// ============================================================
+#include "GpuProfiler.h"
 
 #include <algorithm>
 #include <cassert>
@@ -65,6 +68,8 @@ void GpuProfiler::Scope::Close() noexcept
 
 // ここで計測に必要なものを先に全部用意する。
 // 描画の途中で確保に失敗して止まるより、最初に諦めて理由を残す方が扱いやすい。
+// 所有権: queueはComPtrで保持する。deviceは生成時だけ使う借り物。
+// 読み戻しバッファとクエリヒープはこのクラス所有。作れなければ無効化して描画は続ける。
 GpuProfiler::GpuProfiler(ID3D12Device *device, ID3D12CommandQueue *queue) : m_queue(queue)
 {
     if (!device || !queue)
@@ -253,6 +258,8 @@ void GpuProfiler::EndFrame(ID3D12GraphicsCommandList *commands)
 
 // 提出した時点のフェンスを覚えておく。
 // GPUが終わる前に読みに行くと、古い値や途中の値を掴むため。
+// 前提: fenceは実際にSignalした値。完了判定はこの値と比べるので、嘘の値を渡すと
+// 読み戻しが早過ぎて壊れた数字になる。metadataの所有はここへ移る。
 void GpuProfiler::MarkSubmitted(UINT slot, UINT64 fence, Metadata metadata)
 {
     ValidateSlot(slot);
@@ -270,6 +277,8 @@ void GpuProfiler::MarkSubmitted(UINT slot, UINT64 fence, Metadata metadata)
 
 
 // フェンスが届いたフレームだけ結果にする。待たずに読める分だけ返すのがこの関数の役目。
+// フェンスが届いていないフレームは読まずにfalseを返す。読み戻しはMapして写してUnmapする。
+// Mapに失敗したら計測を無効化する。描画は止めない。
 bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
 {
     ValidateSlot(slot);
@@ -346,6 +355,7 @@ bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
 
 // 結果はフレーム番号順に並べて渡す。消費した順と描画した順がずれても、
 // 時系列として追えるようにするため。
+// 溜まった結果の所有を呼び出し側へ移す。取った分は内部から消える。
 std::vector<GpuProfiler::Result> GpuProfiler::TakeResults()
 {
     std::vector<Result> results;

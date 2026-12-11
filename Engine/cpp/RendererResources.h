@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: RendererResources.h
+// Renderer系で共有する定数・定数バッファの形・小さい道具。シェーダ側の並びと対になる。
+// ここを変えたらHLSL側も合わせる。ずれると絵が静かに壊れる。
+// ============================================================
+#pragma once
 
 #include "Renderer.h"
 #include <stdexcept>
@@ -9,6 +14,9 @@ namespace RendererDetail
 	constexpr DXGI_FORMAT BackBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 	constexpr UINT TextureWidth = 256;
 	constexpr UINT TextureHeight = 256;
+// ---- 共有定数 ----
+	// 枚数や上限はここで固定する。シェーダ側の配列数やレジスタと対になる値が多いので、
+	// 変える時はHLSL側も一緒に見る。
 	constexpr UINT CascadeCount = 3;
 	constexpr UINT ShadowPassCount = CascadeCount + 1 + 6;
 	constexpr UINT MainFrameSlot = 0;
@@ -22,6 +30,7 @@ namespace RendererDetail
 	constexpr std::array<DXGI_FORMAT, 4> GBufferFormats{DXGI_FORMAT_R16G16B16A16_FLOAT,
 		DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16_FLOAT};
 
+	// 失敗したら操作名とHRESULT付きで例外。初期化の失敗を場所が分かる形で止めるため。
 	inline void Check(HRESULT result, const char* operation)
 	{
 		if (FAILED(result))
@@ -33,6 +42,7 @@ namespace RendererDetail
 		}
 	}
 
+	// ヒープ種別だけ差し替えた記述を返す。単一GPU前提のマスクで固定する。
 	inline D3D12_HEAP_PROPERTIES HeapProperties(D3D12_HEAP_TYPE type)
 	{
 
@@ -45,6 +55,7 @@ namespace RendererDetail
 		return properties;
 	}
 
+	// バッファ資源の記述を返す。sizeはバイト数で、確保は呼び出し側。
 	inline D3D12_RESOURCE_DESC BufferDescription(UINT64 size)
 	{
 
@@ -60,6 +71,7 @@ namespace RendererDetail
 		return description;
 	}
 
+	// シェーダは実行ファイルの隣から読む。作業フォルダに依存させない。取れなければ例外。
 	inline std::wstring ShaderPath()
 	{
 
@@ -80,6 +92,9 @@ namespace RendererDetail
 		return path;
 	}
 
+// ---- 定数バッファの形 ----
+// フレーム単位の定数。並びと大きさはHLSL側と対で、下のstatic_assertで固定している。
+// 項目を足す時はシェーダ側と両方を直し、assertの値も更新する。
 struct alignas(16) FrameConstants
 {
 	XMFLOAT4 textureTint;
@@ -111,6 +126,7 @@ struct alignas(16) FrameConstants
 
 
 
+// ドロー単位の定数。FrameConstantsと同じくHLSL側と対の並び。
 struct alignas(16) DrawConstants
 {
 	XMFLOAT4X4 world;
@@ -126,6 +142,7 @@ struct alignas(16) DrawConstants
 	XMFLOAT4 impostorAtlas;
 	XMFLOAT4 impostorRight,impostorUp;
 };
+// 定数バッファの配置単位へ切り上げる。枠ごとにこの単位で区切る前提。
 constexpr UINT AlignConstantBuffer(UINT bytes)
 {
 
@@ -142,6 +159,8 @@ static_assert(sizeof(FrameConstants) == 848);
 static_assert(sizeof(DrawConstants) == 400);
 static_assert(sizeof(SceneVertex) == 64);
 
+	// 状態遷移の記述を作るだけ。resourceは借り物で、実際に積むのは呼び出し側。
+	// beforeが今の実際の状態と合っていないと壊れるので、状態の管理は積む側の責任。
 	inline D3D12_RESOURCE_BARRIER TransitionBarrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
 		D3D12_RESOURCE_STATES after)
 	{

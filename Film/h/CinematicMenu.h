@@ -1,14 +1,21 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: CinematicMenu.h
+// 終わった後のメニューで、どこを押したら何が起きるかだけを決める。描画は持たない。
+// 絵の場所と当たり判定がずれないよう、判定は絵の大きさに合わせて行う。
+// ============================================================
+#pragma once
 
 #include "CinematicSequence.h"
 
 #include <algorithm>
 
+// Pageは今出ている画面、Actionは押された結果。どちらもNoneは何も起きない。
 namespace CinematicMenu
 {
     enum class Page : unsigned { None, End };
     enum class Action { None, Replay, Exit };
 
+    // stage: 今の場面。戻り値: 出すメニュー画面。End以外ではNone。
     constexpr Page PageFor(CinematicStage stage)
     {
 
@@ -18,6 +25,9 @@ namespace CinematicMenu
 
 
 
+    // u, v: 画面内の位置（0〜1）。outputAspect: 出力の縦横比。
+    // 1280x720の絵に合わせて位置を直してから当てるので、画面比が変わっても
+    // ボタンの場所は絵とずれない。戻り値: 押されたボタン。外れていればNone。
     inline Action Hit(Page page, float u, float v, float outputAspect)
     {
         constexpr float canvasWidth = 1280.0f, canvasHeight = 720.0f;

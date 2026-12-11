@@ -1,4 +1,9 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: GpuParticles.cpp
+// 氷の粉と破片、森の塵と葉、雨をGPUで動かして描く。CPUは定数を詰めるだけ。
+// 計算で粒子バッファを書き、描画で読む。深度は外のものを借りて当たりを見る。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "GpuParticles.h"
 #include "CinematicScene.h"
 
@@ -14,10 +19,12 @@ using Microsoft::WRL::ComPtr;
 
 namespace
 {
+	// 失敗したら操作名付きで例外。どの生成で落ちたか分かる形にする。
 	void CheckParticle(HRESULT result, const char* operation)
 	{
 		if (FAILED(result)) throw std::runtime_error(std::string(operation) + " failed.");
 	}
+	// シェーダは実行ファイルの隣から読む。起動場所に依存させない。取れなければ例外。
 	std::wstring ParticleShaderPath()
 	{
 		wchar_t path[MAX_PATH]{};
@@ -26,6 +33,7 @@ namespace
 		const std::wstring executable(path, length);
 		return executable.substr(0, executable.find_last_of(L"\\/") + 1) + L"Particle.hlsl";
 	}
+	// 状態遷移の記述を作るだけ。resourceは借り物で、実際に積むのは呼び出し側。
 	D3D12_RESOURCE_BARRIER ParticleTransition(ID3D12Resource* resource,
 		D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
 	{
@@ -48,6 +56,10 @@ namespace
 }
 
 
+// deviceはComPtrで保持する。depthはSRVへ焼く借り物なので、差し替えたらRebindSceneDepthを呼ぶ。
+// 生成順はパイプライン→資源。失敗は例外で、途中まで作ったものはComPtrが片付ける。
+// 定数バッファはMapしっぱなしでm_mappedが指す。破棄の前にGPUが読み終わっている前提
+// （Renderer側で待つ）で、m_constantsを先にResetしない。
 GpuParticles::GpuParticles(ID3D12Device* device, ID3D12Resource* depth) : m_device(device)
 {
 
@@ -58,6 +70,9 @@ GpuParticles::GpuParticles(ID3D12Device* device, ID3D12Resource* depth) : m_devi
 }
 
 
+// ---- パイプライン生成 ----
+// 計算3種（氷・森・雨）と描画4種を作る。ルートシグネチャは共通。
+// シェーダのblobは生成時だけ持ち、PSOを作ったら解放してよい。
 void GpuParticles::CreatePipeline()
 {
 	D3D12_DESCRIPTOR_RANGE ranges[2]{};
@@ -134,6 +149,9 @@ void GpuParticles::CreatePipeline()
 }
 
 
+// ---- 資源生成 ----
+// 記述子はUAV・SRV・深度の3枠。粒子バッファと定数はこのクラスが所有する。
+// 定数はフレーム分をMapしっぱなしにする。書く枠はframeIndexで分け、読まれている最中の上書きを避ける。
 void GpuParticles::CreateResources(ID3D12Resource* depth)
 {
 	D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -177,6 +195,8 @@ void GpuParticles::CreateResources(ID3D12Resource* depth)
 }
 
 
+// 深度を3枠目へ焼く。depthの所有は外で、指す先が生きている間だけこの記述子が有効。
+// GPUが古い深度を読んでいる最中に張り替えない前提（差し替え側で待つ）。
 void GpuParticles::SetDepthDescriptor(ID3D12Resource* depth)
 {
 	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -190,6 +210,7 @@ void GpuParticles::SetDepthDescriptor(ID3D12Resource* depth)
 }
 
 
+// 深度が差し替わった後の入口。Resizeの後に呼ぶ。
 void GpuParticles::RebindSceneDepth(ID3D12Resource* depth)
 {
 
@@ -197,6 +218,11 @@ void GpuParticles::RebindSceneDepth(ID3D12Resource* depth)
 }
 
 
+// ---- 計算と描画 ----
+// commandsとhdrRtvは借り物。frameが今の条件で、mode・emission・opacityが無効なら何も積まずに戻る。
+// frameIndexが定数バッファの範囲外なら例外。その枠をGPUが読み終わってから呼ぶ前提。
+// 粒子バッファは計算で書いて描画で読む。状態はm_particleStateに残し、次回のRenderが前提にする。
+// 深度はSRVで読むだけで書かない。描画先はhdrRtv。
 void GpuParticles::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv,
 	const GpuParticleFrame& frame)
 {
@@ -245,6 +271,7 @@ void GpuParticles::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIP
 	constants.cameraVelocityShutter=XMFLOAT4(frame.cameraVelocity.x,frame.cameraVelocity.y,frame.cameraVelocity.z,
 		std::clamp(frame.shutterSeconds,0.0f,0.05f));
 	constants.rainDisplacement=XMFLOAT4(frame.rainDisplacement.x,frame.rainDisplacement.y,frame.rainDisplacement.z,0);
+	// 定数はMap済みの枠へ直接書く。Unmapはしないので、書き先の寿命はm_constants側にある。
 	std::memcpy(m_mapped[frame.frameIndex], &constants, sizeof(constants));
 	ID3D12DescriptorHeap* heaps[]{m_heap.Get()};
 	commands->SetDescriptorHeaps(1, heaps);

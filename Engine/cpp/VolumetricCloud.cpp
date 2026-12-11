@@ -1,8 +1,11 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: VolumetricCloud.cpp
 // 体積雲の本体。自作 FBM＋3段階 Worley の3Dテクスチャを、シェーダ側でレイマーチする。
 // 問題はフル解像度で歩数を稼ぐと重いこと。考えは半解像度＋時間再投影で画素数を落とすこと。
 // やったことは March→Temporal→Composite の3段構成。Preview 1080p で 3.39ms（RTX 3050 Laptop 実測）。
 // このファイルはノイズ生成とパスの段取りが担当で、雲の陰影そのものは VolumetricCloud.hlsl 側。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "VolumetricCloud.h"
 #include "GpuProfiler.h"
 #include <Windows.h>
@@ -125,6 +128,8 @@ UINT VolumetricCloud::ViewSteps(QualityPreset q)
 
 
 // 定数とセグメントのサイズは固定で確認する。HLSL 側とずれたら起動時に気付きたい。
+// 所有権: deviceはComPtrで保持する。depthはSRVへ焼く借り物で、差し替えたらResizeで張り直す。
+// ノイズ・履歴・定数はこのクラス所有。定数はMapしっぱなしで破棄時にUnmapする。
 VolumetricCloud::VolumetricCloud(ID3D12Device *device, UINT width, UINT height, ID3D12Resource *depth)
     : m_device(device), m_width(width), m_height(height)
 {
@@ -238,6 +243,8 @@ void VolumetricCloud::CreatePipeline()
 
 // ノイズは起動時に CPU で焼いて GPU へ送る。毎フレーム生成する理由がない。
 // 大きい形（FBM）と細部（Worley 3段階）を分けることで、輪郭と質感を別々に調整できる。
+// 転送用バッファと専用キューは関数内の所有。フェンスで完了を待ってから戻るので、
+// 戻った時点でノイズは読める状態で、転送用も解放してよい。MapはUnmapしてからコピーを積む。
 void VolumetricCloud::CreateNoise()
 {
 
@@ -423,6 +430,7 @@ void VolumetricCloud::CreateTargets(ID3D12Resource *depth)
 }
 
 
+// 前提: 呼ぶ前にGPUが旧ターゲットと履歴を読み終わっていること。depthは新しい借り物を渡す。
 void VolumetricCloud::Resize(UINT width, UINT height, ID3D12Resource *depth)
 {
     m_width = width;
@@ -432,6 +440,8 @@ void VolumetricCloud::Resize(UINT width, UINT height, ID3D12Resource *depth)
 
 
 // 1フレームの段取り。まず履歴が使えるか判定し、定数を詰めて3パスを積む。
+// 前提: commandsとhdrは借り物。定数はframeIndexの枠へ書くので、その枠をGPUが読み終わってから呼ぶ。
+// 履歴テクスチャはフレームをまたいでこのクラスが持ち、状態は各段で切り替えて戻す。
 void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE hdr,
                              const CloudFrame &frame, GpuProfiler *profiler)
 {

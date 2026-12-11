@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: PlaybackScheduler.h
+// 再生のリズムを守る担当。描画が速くても遅くても、映像の進み方がばらつかないようにする。
+// 待つ判断はここに寄せて、再生ループは次のフレームを描くことだけに集中させる。
+// ============================================================
+#pragma once
 
 // 再生の進み方を決める担当。描画の速さに映像が引っ張られないよう、ここで時刻を守る。
 
@@ -19,6 +24,9 @@ namespace App
 	class InteractiveFramePacer final
 	{
 	public:
+		// window / presentReadyは借り物で、持ち主は呼ぶ側。このクラスより長く生きていること。
+		// enabledが偽なら待たずにすぐ返す。タイマーが作れないときは例外を投げる。
+		// 実体はMain.cppの再生ループのローカルで、ループの間だけ生きる。コピーはできない。
 		InteractiveFramePacer(bool enabled, HWND window, HANDLE presentReady)
 			: m_window(window), m_presentReady(presentReady)
 		{
@@ -45,6 +53,8 @@ namespace App
 		UINT DisplayRefreshHz() const { return m_usingDisplayPacing ? m_displayRefreshHz : 0; }
 
 
+		// 次のフレームの時刻まで待つ。戻り値が偽なら入力が来た合図で、
+		// 待たずにメッセージ処理へ戻ること。
 		bool Wait()
 		{
 			if (!m_timer) return true;
@@ -107,6 +117,7 @@ namespace App
 		}
 
 	private:
+		// 描画側の空きを待つ。偽は入力が来たとき。待てない異常は例外を投げる。
 		bool WaitForPresentSlot()
 		{
 

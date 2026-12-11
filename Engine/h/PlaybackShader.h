@@ -1,9 +1,18 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: PlaybackShader.h
+// シェーダを読み込む入口。コンパイル済みが新しければそれを使い、起動を速くする。
+// キャッシュが使えない条件では、素直にソースからコンパイルする。
+// ============================================================
+#pragma once
 
 #include <d3dcompiler.h>
 #include <filesystem>
 
 
+// sourceのシェーダを読み込む。defines無し・effectFlags=0の通常形で、
+// ShaderCacheの.csoがソースより新しければそれを読み、そうでなければコンパイルする。
+// shader／diagnosticsは呼び出し側が受け取り、解放も呼び出し側の責任。
+// 戻り値はHRESULT。失敗時はdiagnosticsに理由が入る前提。
 inline HRESULT LoadPlaybackShader(LPCWSTR source, const D3D_SHADER_MACRO* defines,
     ID3DInclude* include, LPCSTR entry, LPCSTR profile, UINT flags, UINT effectFlags,
     ID3DBlob** shader, ID3DBlob** diagnostics)

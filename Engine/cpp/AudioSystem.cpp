@@ -1,4 +1,9 @@
-﻿#include "AudioSystem.h"
+﻿// ============================================================
+// ファイル: AudioSystem.cpp
+// WAVを読み、XAudio2で映像の時刻に合わせて鳴らす。音が出せなくても映像は止めない。
+// 曲と環境音は常駐ストリーム、雷だけ単発ボイス。シークやズレは作り直して合わせる。
+// ============================================================
+#include "AudioSystem.h"
 #include "AtmosphericWeather.h"
 #include "AudioTrack.h"
 #include "IcePerformanceData.h"
@@ -32,6 +37,8 @@ namespace
 	constexpr std::array<const wchar_t*, 6> ClipNames{{
 		L"ragtime-piano.wav", L"ice-skates.wav", L"wind.wav", L"river.wav", L"rain.wav", L"thunder.wav"}};
 
+	// 読み込んだWAV1本。samplesが実データを所有する。
+	// 再生バッファはsamplesを直接指すので、鳴っている間このclipを消したり差し替えたりしない。
 	struct WaveClip
 	{
 		WAVEFORMATEX format{};
@@ -70,6 +77,10 @@ namespace
 
 
 
+// ---- WAVの読み込み ----
+	// RIFFのチャンクを走査してPCM16（mono/stereo）だけ受け付ける。
+	// bytesは借り物で、samplesへコピーして返す。壊れている・未対応なら例外。
+	// 呼び出し側で警告に落として無音で続けるか決める。
 	WaveClip DecodeWave(const std::vector<BYTE>& bytes)
 	{
 		if (bytes.size() < 12 || !Tag(bytes.data(), "RIFF") || !Tag(bytes.data() + 8, "WAVE"))
@@ -125,6 +136,7 @@ namespace
 		return clip;
 	}
 
+	// ファイルを読んでDecodeWaveへ渡す。大き過ぎるファイルは読む前に例外。
 	WaveClip LoadWave(const std::filesystem::path& path)
 	{
 		std::ifstream stream(path, std::ios::binary | std::ios::ate);
@@ -140,6 +152,8 @@ namespace
 		return DecodeWave(bytes);
 	}
 
+	// XAudio2側のスレッドから呼ばれる前提。ここではatomicへ書くだけにして、
+	// 後始末はUpdate側で行う。所有はImplementation内で、登録を外す前に消さない。
 	struct EngineCallback final : IXAudio2EngineCallback
 	{
 		std::atomic<HRESULT> error{S_OK};
@@ -152,6 +166,9 @@ namespace
 		}
 	};
 
+	// ボイス1本。sourceは生ポインタだが所有はこちらで、DestroyVoiceで返す。
+	// clipは借り物。ボイスが生きている間、clipのsamplesが生きている必要がある。
+	// Destroyは何度呼んでもよい。
 	struct Voice
 	{
 		IXAudio2SourceVoice* source = nullptr;
@@ -168,6 +185,7 @@ namespace
 			source = nullptr;
 			clip = nullptr;
 		}
+		// 映像の時刻に直した再生位置。鳴り終わった単発は最後の位置を返し続ける。
 		float ClockSeconds() const
 		{
 			if (!source || !clip) return originSeconds;
@@ -178,6 +196,7 @@ namespace
 			const float secondsPlayed = static_cast<float>(state.SamplesPlayed) / static_cast<float>(clip->format.nSamplesPerSec);
 			return originSeconds + secondsPlayed;
 		}
+		// ループ素材の今の位相。シーク後に位相が合っているか見るための値。
 		float PhaseSeconds() const
 		{
 			if (!source || !clip) return 0.0f;
@@ -195,6 +214,11 @@ namespace
 	};
 }
 
+// ---- 再生の本体 ----
+// 音まわりの所有は全部ここ。m_clipsが音データ、m_streamsとm_oneShotsがボイス、
+// m_engineはComPtr、m_masterはDestroyVoiceで返す生ポインタ、m_callbackは登録中消さない。
+// 生成順は素材読み込み→COM→エンジン→コールバック登録→マスターボイス。
+// 素材の失敗は警告に残し、デバイス側の失敗はDisableで無音のまま続ける。例外は外へ出さない。
 class AudioSystem::Implementation
 {
 public:
@@ -242,6 +266,9 @@ public:
 		if (m_ownsApartment) CoUninitialize();
 	}
 
+	// 毎フレーム呼ぶ前提。シーン外では全ボイスを止める。
+	// シーク・再開・時刻のズレが大きい時はRestartで作り直して合わせる。
+	// コールバックのエラーを見たらDisableして無音で続ける。
 	void Update(const SequenceFrame& frame)
 	{
 		m_sequenceSeconds = frame.elapsed;
@@ -309,6 +336,8 @@ public:
 		m_initialized = true;
 	}
 
+	// 雷を予約する。同じidの二重登録と、非有限の値は無視する。
+	// distanceから音の到達遅れを足す。鳴る時刻より前に登録しておく前提。
 	void ScheduleThunder(std::uint64_t id, float lightningTime, float distance, float volume)
 	{
 		if (!std::isfinite(lightningTime) || !std::isfinite(distance) || !std::isfinite(volume)) return;
@@ -320,6 +349,7 @@ public:
 		m_events.push_back({id, playbackTime, std::clamp(volume, 0.0f, 1.0f)});
 		std::ranges::sort(m_events, {}, &ThunderEvent::time);
 	}
+	// 今の状態の写しを返すだけ。所有は移らない。ボイスが無い項目は0や基準時刻になる。
 	AudioDiagnostics Diagnostics() const
 	{
 
@@ -359,6 +389,9 @@ public:
 	std::string m_status;
 
 private:
+	// clipの途中から鳴らすボイスを作る。バッファはclip.samplesを直接指すので、
+	// clipはボイスを破棄するまで生きている必要がある。空のclipは無音として成功扱い。
+	// 失敗したらDisableしてfalseを返す。
 	bool CreateVoice(Voice& voice, const WaveClip& clip, float offsetSeconds,
 		float originSeconds, bool loop, bool playing, float volume)
 	{
@@ -402,6 +435,8 @@ private:
 	}
 
 
+	// 全ストリームを今の時刻から作り直す。途中まで進んだ雷も途中から鳴らす。
+	// 呼ぶのはUpdateの中だけを想定する。
 	bool Restart(const SequenceFrame& frame)
 	{
 		DestroySources();
@@ -422,6 +457,7 @@ private:
 		return m_available;
 	}
 
+	// 単発枠の空きへ雷を積む。空きが無ければ一番古い枠を奪う。同じidは二重に鳴らさない。
 	void PlayThunder(const ThunderEvent& event, float elapsed, bool playing)
 	{
 		if (!m_available || !m_engine || m_clips[Thunder].samples.empty() ||
@@ -447,6 +483,8 @@ private:
 		for (auto& stream : m_streams) stream.Destroy();
 		for (auto& voice : m_oneShots) voice.Destroy();
 	}
+	// 片付けの順はボイス→マスター→コールバック登録解除→エンジン解放。
+	// この順を崩すと、消えた先をXAudio2側が触る。何度呼んでもよい。
 	void ReleaseEngine()
 	{
 
@@ -457,6 +495,7 @@ private:
 		m_callbackRegistered = false;
 		m_engine.Reset();
 	}
+	// 無音へ落として理由を残す。映像は止めない。
 	void Disable(std::string reason)
 	{
 
@@ -486,6 +525,9 @@ private:
 	std::string m_assetWarnings;
 };
 
+// ---- 外向きの入口 ----
+// 実体はImplementationが持ち、こちらは転送だけ。folderは素材の置き場、
+// bgmPathが空でなければ曲だけそちらを使う。mutedでも再生位置の管理は続ける。
 AudioSystem::AudioSystem(const std::filesystem::path& folder, const std::filesystem::path& bgmPath, bool muted)
 	: m_implementation(std::make_unique<Implementation>(folder, bgmPath, muted)) {}
 AudioSystem::~AudioSystem() = default;
@@ -498,6 +540,10 @@ void AudioSystem::ScheduleThunder(std::uint64_t id, float time, float distance, 
 	m_implementation->ScheduleThunder(id, time, distance, volume);
 }
 
+// ---- 自己テスト ----
+// 実素材の長さと、実再生でのシーク・一時停止・位相を確かめる。戻り値0が成功、
+// 非0は失敗箇所の番号。実時間を待つので通常再生からは呼ばない。
+// 音声デバイスが無い環境では、再生を伴う確認を飛ばす部分がある。
 int AudioSystem::RunSelfTest(const std::filesystem::path& folder)
 {
 	try

@@ -1,3 +1,8 @@
+// ============================================================
+// ファイル: WaterRenderer.h
+// 川面の描画担当。川底が見える屈折と、木々が映る実景反射を同時に出す。
+// 波の計算はWater.hlsl側。ここは材料を揃えて渡す入口。
+// ============================================================
 // 川面の描画担当。川底の石が見える屈折と、木々が映る実景反射を同時に出すための入口。
 // 波の計算自体はWater.hlsl側で、ここはその材料（行列・コピー・材質値）を揃えて渡す。
 // 流れに沿う波や岩まわりの乱れも、値の受け渡しはここに集約する。
@@ -124,6 +129,9 @@ private:
 	void CreateCopyTargets();
 	D3D12_CPU_DESCRIPTOR_HANDLE Srv(UINT index) const;
 	// SRVは6枠固定：不透明色・不透明深度・反射・環境・影・法線。順番がシェーダのt0〜t5に対応する。
+	// 所有資源はこの下のComPtr群。反射・環境・影・法線は借り物で、
+	// ビューだけ張る。差し替えたらRebindResources／Resizeで知らせる。
+	// m_mappedはm_constantsへの借りた書き込み先。破棄前にGPU完了を待つこと。
 	Microsoft::WRL::ComPtr<ID3D12Device> m_device;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_srvHeap;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;

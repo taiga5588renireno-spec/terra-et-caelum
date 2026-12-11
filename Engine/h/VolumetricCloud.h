@@ -1,3 +1,8 @@
+// ============================================================
+// ファイル: VolumetricCloud.h
+// 体積雲の担当。半解像度でレイマーチし、履歴と混ぜて重さと見た目を両立させる。
+// 空と霧はAtmosphere、合成先のHDRは呼び出し側のもの。
+// ============================================================
 // 体積雲の入口。雲の形を作るノイズ生成と、半解像度で描いて履歴と混ぜる流れを持つ。
 // 問題はフル解像度でレイマーチすると重いこと。考えは画素数を落とし、時間方向で補うこと。
 // 結果として Preview 1080p で 3.39ms（RTX 3050 Laptop 実測）に収めた。
@@ -41,8 +46,11 @@ struct CloudFrame
 class VolumetricCloud final
 {
   public:
+    // deviceはComPtrで保持する。depthは借り物で、作り直したらResizeで知らせる。
+    // 破棄・再生成前にGPU完了を待つこと。生成失敗時は例外で知らせる前提。
     VolumetricCloud(ID3D12Device *device, UINT width, UINT height, ID3D12Resource *depth);
     ~VolumetricCloud();
+    // サイズと深度を更新し、半解像度ターゲットと履歴を作り直す。Renderより先に呼ぶ。
     void Resize(UINT width, UINT height, ID3D12Resource *depth);  
     // March（半解像度）→ Temporal（前フレーム再投影）→ Composite（HDR へ）の順で積む。
     void Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE hdr, const CloudFrame &frame,
@@ -76,6 +84,8 @@ class VolumetricCloud final
     void CreateTargets(ID3D12Resource *depth);
     D3D12_GPU_DESCRIPTOR_HANDLE Table(UINT index) const;
     D3D12_CPU_DESCRIPTOR_HANDLE Rtv(UINT index, bool metadata = false) const;
+    // 所有資源はこの下のComPtr群。m_mappedはm_constantsへの借りた書き込み先。
+    // 深度は所有せず、CreateTargetsでビューだけ張る。
     Microsoft::WRL::ComPtr<ID3D12Device> m_device;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> m_signature;
     // 描画パス4本分。順番は CreatePipeline の entries と対応する。

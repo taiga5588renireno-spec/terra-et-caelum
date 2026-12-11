@@ -1,4 +1,10 @@
-﻿#include "CinematicSequence.h"
+﻿// ============================================================
+// ファイル: CinematicSequence.cpp
+// 時刻から場面・色味・カメラ・ポストプロセスを決める担当。描画自体は持たない。
+// タイトルは森林→雲海→嵐→森林を約48秒で巡ってEnterで本編へ入る構成で、その巡りと本編を1本の時間軸として扱う。
+// ============================================================
+
+#include "CinematicSequence.h"
 // 担当範囲: 時刻から場面・色味・カメラ・ポストプロセスを決めるところまで。描画自体は持たない。
 // タイトルは森林→雲海→嵐→森林を約48秒で巡ってEnterで本編へ入る構成で、
 // その巡り方と本編の流れを、ここでは1本の時間軸として扱う。
@@ -11,6 +17,7 @@
 namespace
 {
 
+// ---- 場面ごとの色味 ----
 // 場面ごとの色味は先に定数で決めておく。
 // 時間で混ぜるのは補間側の仕事にして、場面の個性はここで読み取れるようにした。
 	constexpr SceneStyle IceStyle
@@ -32,6 +39,9 @@ namespace
 
 }
 
+// ---- 時間軸の組み立て ----
+// 仕様: 切替時刻・色味・ポストプロセスのキーをここで全部登録する。
+// 前提: 登録後は時刻を読むだけ。途中でキーを足し直す使い方はしない。
 // 本編は場面を等間隔に並べた構成。切替時刻を表で持つことで、
 // 順番や尺を変えたいときに、処理ではなく表だけ触れば済む。
 CinematicSequence::CinematicSequence()
@@ -97,6 +107,7 @@ void CinematicSequence::SetForestOnly(bool enabled)
 }
 
 // 開始位置は表示モードで決める。森林のみなら森林の頭から、本編なら最初から。
+// 仕様: 履歴の版数を進める。描画側の古い履歴を捨てる合図になる。
 void CinematicSequence::Start()
 {
 
@@ -106,6 +117,7 @@ void CinematicSequence::Start()
 	m_stage = m_forestOnly ? CinematicStage::Forest : CinematicStage::Ice;
 }
 
+// 最初から再生し直す。開始位置は表示モードに従う（森林のみなら森林の頭）。
 void CinematicSequence::Replay()
 {
 
@@ -136,6 +148,7 @@ void CinematicSequence::TogglePause()
 
 // シークは許可された範囲に丸める。森林のみのときは森林の外へ出さない。
 // 範囲外の時刻を許すと、場面判定とカメラが別々の前提で動いてしまう。
+// 仕様: secondsは今の時刻からの差。負も可。有限でない値は無視する。
 void CinematicSequence::SeekBy(float seconds)
 {
 	if (!std::isfinite(seconds)) return;
@@ -162,6 +175,7 @@ void CinematicSequence::SeekBy(float seconds)
 
 // 時間を進めるのはここだけ。場面の判定を各所に散らすと、
 // 境界の扱いが場所ごとにずれるため。
+// 仕様: deltaSecondsは前フレームからの経過時間。一時停止中や不正な値では進めない。
 void CinematicSequence::Update(float deltaSeconds)
 {
 	if (!m_playing || !std::isfinite(deltaSeconds) || deltaSeconds <= 0.0f)
@@ -190,6 +204,10 @@ void CinematicSequence::Update(float deltaSeconds)
 }
 
 
+// ---- 今の画の決定 ----
+// 仕様: 現在時刻の場面・カメラ・色味・ポストプロセスを値で返す。状態は変えない。
+// 所有権: 戻り値は呼び側の物。描画側はこの値だけ見ればよく、時刻の解釈を持たない。
+// 呼ぶ順番: UpdateやSeekByで時刻を決めてから呼ぶ。
 // 今の時刻で何を見せるかを1つにまとめて返す。
 // 描画側が時刻の解釈を持たずに済むよう、判断はここで終わらせる。
 SequenceFrame CinematicSequence::CurrentFrame() const

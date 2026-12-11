@@ -1,4 +1,10 @@
-﻿#include "Renderer.h"
+﻿// ============================================================
+// ファイル: RendererAssets.cpp
+// 素材の読み込みとGPUへの転送、森の配置と樹木LODの判定を担当する。
+// 描画そのものはRendererPasses側。ここでは「何を、どの形で置くか」を決める。
+// 素材が壊れていたら黙って変な絵を出すより、落とすか外して気づける形にする。
+// ============================================================
+#include "Renderer.h"
 #include "ForestLayoutData.h"
 #include "TreeVertexPacking.h"
 #include "WaterMaterialData.h"
@@ -14,9 +20,6 @@
 #include <cfloat>
 #include <climits>
 
-// 素材の読み込みとGPUへの転送、森の配置と樹木LODの判定を担当する。
-// 描画そのものはRendererPasses側。ここでは「何を、どの形で置くか」を決める。
-// 素材が壊れていたら黙って変な絵を出すより、落とすか外して気づける形にする。
 using Microsoft::WRL::ComPtr;
 namespace
 {
@@ -142,6 +145,9 @@ struct Renderer::TextureUploadBatch
 
 // 画像1枚分のGPUリソースを作り、全ミップを転送してシェーダーから読める状態にする。
 // sRGBはTYPELESSで確保し、読み方（ビュー側）で色空間を決められるようにする。
+// 所有権: 戻り値のComPtrがGPU側テクスチャの所有を持つ。textureは借り物で転送中だけ必要。
+// アップロード用はbatchが保持し、batchの完了待ちが終わるまで解放しない。
+// Mapした領域はUnmapしてからコピーを積む。
 ComPtr<ID3D12Resource> Renderer::UploadAssetTexture(const AssetTexture &texture, TextureUploadBatch* batch)
 {
     if (texture.mips.empty())
@@ -241,6 +247,8 @@ ComPtr<ID3D12Resource> Renderer::UploadAssetTexture(const AssetTexture &texture,
 }
 // 本編の素材一式を読み込む入口。水面の法線、環境光、モデルとそのテクスチャの順。
 // どれか欠けても起動自体は止めず、欠けた分だけ無効にして描画側に判断させる。
+// 素材のGPU資源はRenderer側のComPtr群が所有する。テクスチャのキャッシュは生成中だけ持ち、
+// モデル側へ渡した分が生き残る。失敗は例外で、半端な素材で描画へ進まない。
 void Renderer::CreateProductionAssets()
 {
     const auto folder = ProductionAssetFolder();

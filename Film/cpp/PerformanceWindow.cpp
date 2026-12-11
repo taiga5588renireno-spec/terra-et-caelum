@@ -1,4 +1,10 @@
-﻿// GPU時間を別窓に出す担当。本編の画面を汚さずに、重い場面を目で追えるようにする。
+﻿// ============================================================
+// ファイル: PerformanceWindow.cpp
+// GPU時間を別窓に出す担当。本編の画面を汚さずに、重い場面を目で追えるようにする。
+// 森林で反射や樹木が重なって伸びる場面を見つけるための窓。
+// ============================================================
+
+// GPU時間を別窓に出す担当。本編の画面を汚さずに、重い場面を目で追えるようにする。
 
 #include "AppShared.h"
 
@@ -14,6 +20,10 @@ namespace App
 {
 	namespace
 	{
+		// ---- 計測窓 ----
+		// 仕様: 本窓とは別の小さな窓のメッセージ処理。タイマーで最新の計測値を拾って描き直す。
+		// 所有権: windowはOSが持つ実体へのハンドル。g_rendererはApp共有の借り物で、
+		// 計測値は値だけ履歴へ写す。ポインタは保持しないので、描画側の更新と競合しない。
 		// 重い場面を目で追えるよう、GPU時間を別窓に小さく出す。
 		// 本編の画面には混ぜたくないので、計測表示はここに閉じ込める。
 		LRESULT CALLBACK PerformanceWindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -23,6 +33,7 @@ namespace App
 			case WM_CREATE:
 				SetTimer(window, 1, 100, nullptr);
 				return 0;
+			// 新しいフレームの計測が来たときだけ履歴へ足す。同じ値を何度も積まない。
 			case WM_TIMER:
 
 				if (const auto* sample = g_renderer ? g_renderer->LatestProfile() : nullptr;
@@ -85,6 +96,7 @@ namespace App
 			case WM_KEYDOWN:
 				if (wParam == VK_F3 || wParam == VK_ESCAPE) { DestroyWindow(window); return 0; }
 				break;
+			// 閉じたらハンドルを空に戻す。計測は題名表示側で必要なら残し、不要なら止める。
 			case WM_DESTROY:
 				g_performanceWindow = nullptr;
 				if (g_renderer) g_renderer->SetProfilerEnabled(g_profileCaptionEnabled);
@@ -94,6 +106,10 @@ namespace App
 		}
 	}
 
+	// 仕様: 開いていれば閉じ、閉じていればownerの子として開く。
+	// 所有権: ownerは本窓の借り物で、ここでは閉じない。性能窓のハンドルはApp共有に置き、
+	// 本窓が閉じるときはAppWindow側が先にこの窓を閉じる前提。
+	// 失敗時: 窓が作れなければ計測を有効にせず、そのまま帰る。
 	// 性能窓は必要なときだけ開く。閉じたら計測も止めて、通常再生に戻す。
 	void TogglePerformanceWindow(HWND owner)
 	{

@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: Timeline.h
+// 時刻から場面・カメラ・見た目の状態を決める土台。
+// キーフレームで意図を置き、評価は時刻だけで決まる形にする。
+// ============================================================
+#pragma once
 
 #include <algorithm>
 #include <array>
@@ -7,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+// 映像の場面。タイトルから氷・森・雲・嵐・嵐の後へ進む順番そのもの。
 enum class CinematicStage
 {
 	Title,
@@ -19,6 +25,7 @@ enum class CinematicStage
 };
 
 
+// 点光源の位置・色・強さ・届く範囲。場面の見た目を決める値。
 struct PointLight
 {
 	std::array<float, 3> position{-2.2f, 0.25f, -2.0f};
@@ -27,6 +34,7 @@ struct PointLight
 	float range = 6.0f;
 };
 
+// スポットライト。向きと内／外の円錐角で、照らす範囲を決める。
 struct SpotLight
 {
 	std::array<float, 3> position{2.0f, 2.4f, -3.0f};
@@ -38,6 +46,7 @@ struct SpotLight
 	float outerConeDegrees = 32.0f;
 };
 
+// 場面の見た目の組。光と色をまとめて補間できる形にする。
 struct SceneStyle
 {
 	std::array<float, 4> clearColor;
@@ -49,6 +58,7 @@ struct SceneStyle
 	SpotLight spotLight;
 };
 
+// カメラの姿勢とレンズ。rotationはクォータニオン、focus／apertureは被写界深度用。
 struct CameraState
 {
 	std::array<float, 3> position;
@@ -58,6 +68,7 @@ struct CameraState
 	float aperture;
 };
 
+// 仕上げの調整値の時間変化用。PostProcessSettingsへ渡す前の姿。
 struct PostProcessState
 {
 	float exposureEv = 0.0f;
@@ -72,6 +83,7 @@ struct PostProcessState
 	float blackBlend = 0.0f;
 };
 
+// キー間の進み方。Linearは等速、Ease系は出入りを滑らかにする。
 enum class InterpolationMode
 {
 	Linear,
@@ -81,12 +93,14 @@ enum class InterpolationMode
 	EaseInOut
 };
 
+// amount（0〜1想定）でfromからtoへ寄せる。範囲外は外挿になる。
 inline float Interpolate(float from, float to, float amount)
 {
 
 	return from + (to - from) * amount;
 }
 
+// 仕上げ値を項目ごとに補間する。場面の境目で絵が跳ばないため。
 inline PostProcessState Interpolate(const PostProcessState& from, const PostProcessState& to, float amount)
 {
 
@@ -106,6 +120,7 @@ inline PostProcessState Interpolate(const PostProcessState& from, const PostProc
 }
 
 template<typename T>
+// 時刻と値と、次のキーまでの進み方の組。
 struct KeyFrame
 {
 	float time;
@@ -113,6 +128,7 @@ struct KeyFrame
 	InterpolationMode interpolation = InterpolationMode::Linear;
 };
 
+// 見た目の組を項目ごとに補間する。光の向きも成分ごとに寄せる。
 inline SceneStyle Interpolate(const SceneStyle& from, const SceneStyle& to, float amount)
 {
 
@@ -148,9 +164,11 @@ inline SceneStyle Interpolate(const SceneStyle& from, const SceneStyle& to, floa
 }
 
 template<typename T>
+// キーフレーム列。値はこのクラスが所有する。時刻順に保つ。
 class Track final
 {
 public:
+	// キーを足して時刻順に並べ直す。初期化時に積む想定。
 	void AddKey(KeyFrame<T> key)
 	{
 
@@ -158,6 +176,8 @@ public:
 		std::ranges::sort(m_keys, {}, &KeyFrame<T>::time);
 	}
 
+	// 時刻の値を返す。範囲外は端の値に張り付き、キーが無ければ既定値。
+	// 進み方は手前のキーのInterpolationModeで決まる。
 	T Evaluate(float time) const
 	{
 		if (m_keys.empty())
@@ -199,15 +219,18 @@ private:
 	std::vector<KeyFrame<T>> m_keys;
 };
 
+// 時刻と、その時刻から始まる場面の組。
 struct SequenceEvent
 {
 	float time;
 	CinematicStage stage;
 };
 
+// 場面の切り替わり表。イベントはこのクラスが所有する。
 class EventTrack final
 {
 public:
+	// イベントを足して時刻順に並べ直す。
 	void Add(SequenceEvent event)
 	{
 
@@ -215,6 +238,7 @@ public:
 		std::ranges::sort(m_events, {}, &SequenceEvent::time);
 	}
 
+	// 時刻時点で有効な場面。最初のイベントより前はTitle。
 	CinematicStage StageAt(float time) const
 	{
 

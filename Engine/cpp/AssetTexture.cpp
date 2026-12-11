@@ -1,4 +1,9 @@
-﻿#include "AssetTexture.h"
+﻿// ============================================================
+// ファイル: AssetTexture.cpp
+// 画像を読み、役割に合わせてミップまで作る。GPUへ上げる前段で、色の扱いをここで決める。
+// パスが空でも白（法線なら真上向き）の1枚を返す。素材が欠けても描画を止めないため。
+// ============================================================
+#include "AssetTexture.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,6 +14,9 @@
 using Microsoft::WRL::ComPtr;
 namespace
 {
+// WICを使う間だけCOMを初期化する。所有はこのスタック上のオブジェクトで、
+// factory等より先に作って後に消える順に置く。既に別モードで初期化済みならそちらに任せ、
+// 自分で初期化できた時だけデストラクタで閉じる。初期化に失敗したら例外。
 struct ComApartment
 {
     HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -25,12 +33,15 @@ struct ComApartment
             CoUninitialize();
     }
 };
+// WICの失敗は例外で読み込み全体を止める。半端なテクスチャを返さないため。
 void Check(HRESULT hr)
 {
 
     if (FAILED(hr))
         throw std::runtime_error("WIC production texture decode failed.");
 }
+// sRGBの1チャンネルを線形へ戻す。アルベドの平均は線形で取らないと暗く寄る。
+// 引数・戻り値とも0〜1の範囲を想定する。
 float DecodeSrgbChannel(float encoded)
 {
 
@@ -38,6 +49,7 @@ float DecodeSrgbChannel(float encoded)
     const float adjustedChannel = (encoded + .055f) / 1.055f;
     return std::pow(adjustedChannel, 2.4f);
 }
+// 線形の1チャンネルをsRGBへ戻す。DecodeSrgbChannelの逆。
 float EncodeSrgbChannel(float linear)
 {
 
@@ -45,12 +57,15 @@ float EncodeSrgbChannel(float linear)
     const float gammaCorrected = std::pow(linear, 1.0f / 2.4f);
     return 1.055f * gammaCorrected - .055f;
 }
+// 0〜1の値を四捨五入して1バイトへ。範囲外は端に寄せる。
 std::uint8_t ToUnorm8(float value)
 {
 
     const float roundedByte = value * 255.0f + .5f;
     return static_cast<std::uint8_t>(std::clamp(roundedByte, 0.0f, 255.0f));
 }
+// cutoff以上のalphaを持つ画素の割合を返す（0〜1）。葉の透け具合をミップでも保つ材料。
+// scaleは判定前にalphaへ掛ける倍率で、ミップ側の補正量を探す時に使う。
 float AlphaCoverage(const TextureMip& mip, float cutoff, float scale = 1)
 {
 
@@ -64,6 +79,12 @@ float AlphaCoverage(const TextureMip& mip, float cutoff, float scale = 1)
     return static_cast<float>(covered) / static_cast<float>(pixelCount);
 }
 }  
+// ---- 読み込みとミップ生成 ----
+// 画像を読み、ミップ列まで作ってCPU側の画素で返す。GPU資源はここでは作らない。
+// pathが空なら白（法線なら真上向き）の1x1を返す。roleで形式と平均の取り方を変える。
+// cutoffが正なら、切り抜きの被覆率がミップでも保たれるようalphaを補正する。
+// 所有は戻り値のAssetTexture。WICのComPtrは関数内だけで、画素はコピー済みなので戻る時に解放してよい。
+// 失敗時（WICの失敗・寸法の上限超え）は例外。部分的な結果は返さない。
 AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole role, float cutoff)
 {
     AssetTexture result;
@@ -113,6 +134,8 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
     }
     result.mips.push_back(std::move(first));
     const float coverage = cutoff > 0 ? AlphaCoverage(result.mips.front(), cutoff) : 0;
+    // ここからミップ生成。sourceはresult.mips末尾への参照なので、nextを作り終えるまで
+    // push_backしない。再確保で参照が無効になるため。
     while (result.mips.back().width > 1 || result.mips.back().height > 1)
     {
         const auto &source = result.mips.back();
@@ -143,6 +166,8 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
                 if (role == TextureRole::Normal)
                 {
 
+                    // 法線は平均すると長さが縮むので、単位ベクトルへ戻してから格納する。
+                    // ほぼ真上を向いていたら真上向きに倒す。
                     const float lengthSquared = average[0] * average[0] + average[1] * average[1] + average[2] * average[2];
                     const float length = std::sqrt(lengthSquared);
                     for (size_t c = 0; c < 3; ++c)

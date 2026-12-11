@@ -1,4 +1,10 @@
-﻿#include "SceneLayout.h"
+﻿// ============================================================
+// ファイル: SceneLayout.cpp
+// 置いた物の位置の上書きと保存。元の配置は変えず、ずらした分だけを覚える。
+// 画を見ながら直した結果を、次の起動でも残すため。
+// ============================================================
+
+#include "SceneLayout.h"
 #include "ForestLayoutData.h"
 #include "RiverFlowData.h"
 
@@ -16,6 +22,8 @@
 #include <system_error>
 #include <unordered_set>
 
+// ---- 配置の決まり ----
+// 仕様: ここにあるのは保存形式と、触ってよい物の判定。実データはSceneLayoutが持つ。
 namespace
 {
     using DirectX::XMFLOAT3;
@@ -35,12 +43,15 @@ namespace
         std::pair{CinematicStage::AfterStorm, std::string_view{"AFTER_STORM"}}
     };
 
+    // 雲・嵐・嵐の後は空が主役。置く物ではなく、雲層と雷の位置だけを触れるようにする。
     bool IsAtmospheric(CinematicStage stage)
     {
 
         return stage == CinematicStage::Cloud || stage == CinematicStage::Storm || stage == CinematicStage::AfterStorm;
     }
 
+    // その場面で触ってよい番号かを見る。保存ファイルの読み込みでも同じ判定を使う。
+    // 失敗時: 知らない番号はfalse。勝手に新しい物を作らない。
     bool ValidId(CinematicStage stage, std::uint32_t id)
     {
 
@@ -60,6 +71,7 @@ namespace
         }
     }
 
+    // ずらし過ぎを止める。壊れた保存ファイルで物が彼方へ飛ばないため。
     bool ValidOffset(XMFLOAT3 offset)
     {
 
@@ -79,6 +91,7 @@ namespace
         return {position.x + offset.x, position.y + offset.y, position.z + offset.z};
     }
 
+    // 編集窓に出す名前。番号だけでは、どの壁を触っているか分からない。
     std::wstring IceName(std::uint32_t id)
     {
 
@@ -92,6 +105,7 @@ namespace
         }
     }
 
+    // 空の場面で雲層と雷を置く基準点。ずらす量はここからの差で覚える。
     XMFLOAT3 CloudAnchor(CinematicStage stage)
     {
 
@@ -104,6 +118,9 @@ namespace
     }
 }
 
+// ---- 物の特定 ----
+// 描画側の物から、編集で触る単位の番号へ寄せる。壁や照明は部品が複数あっても1つとして扱う。
+// 仕様: 触れない物なら空を返す。呼び側は空なら素通りする。
 std::optional<std::uint32_t> SceneLayout::ModelId(CinematicStage stage, const SceneObject& object)
 {
     const auto id = object.stableId;
@@ -125,6 +142,9 @@ std::optional<std::uint32_t> SceneLayout::ModelId(CinematicStage stage, const Sc
     return std::nullopt;
 }
 
+// 編集窓に出す一覧を作る。名前と、今のずらしを足した位置を値で返す。
+// 仕様: authoredSceneは元の配置の借り物。ここでは変えない。
+// 所有権: 戻り値は呼び側の物。元のシーンが消えても一覧は残る。
 std::vector<SceneLayoutObject> SceneLayout::Objects(CinematicStage stage, const SceneSnapshot& authoredScene,
     const std::function<std::string_view(std::uint32_t)>& meshName) const
 {
@@ -159,6 +179,7 @@ std::vector<SceneLayoutObject> SceneLayout::Objects(CinematicStage stage, const 
     return models;
 }
 
+// 覚えているずらしを返す。無ければ0。元の配置そのまま、という意味になる。
 DirectX::XMFLOAT3 SceneLayout::Offset(CinematicStage stage, std::uint32_t id) const
 {
 
@@ -166,6 +187,7 @@ DirectX::XMFLOAT3 SceneLayout::Offset(CinematicStage stage, std::uint32_t id) co
     return found == m_offsets.end() ? XMFLOAT3{} : found->second;
 }
 
+// 川の流れを邪魔する物のずらし。森林の配置と川の見え方を合わせるため、同じ上書きを読む。
 DirectX::XMFLOAT3 SceneLayout::RiverObstacleOffset(std::size_t index) const
 {
 
@@ -173,6 +195,7 @@ DirectX::XMFLOAT3 SceneLayout::RiverObstacleOffset(std::size_t index) const
         ? Offset(CinematicStage::Forest, RiverFlow::SourcePlacementIds[index]) : XMFLOAT3{};
 }
 
+// その場面に上書きがあるか。無ければ適用処理を丸ごと省ける。
 bool SceneLayout::HasOverrides(CinematicStage stage) const
 {
     const auto found = m_offsets.lower_bound({stage, 0});
@@ -183,6 +206,8 @@ bool SceneLayout::HasOverrides(CinematicStage stage) const
     return movedObjects || hiddenObjects;
 }
 
+// 物の表示を切り替える。氷と森林だけ。空の場面では触らせない。
+// 仕様: 切り替えられたらtrue。保存対象は位置だけなので、表示の状態は次回起動へ残らない。
 bool SceneLayout::ToggleVisibility(CinematicStage stage, std::uint32_t id)
 {
     if (stage != CinematicStage::Ice && stage != CinematicStage::Forest) return false;
@@ -193,6 +218,8 @@ bool SceneLayout::ToggleVisibility(CinematicStage stage, std::uint32_t id)
     return true;
 }
 
+// 確認用の雷を足す。本編の雷の時刻は変えず、見たい瞬間に光らせて位置を確かめるため。
+// 仕様: 空の場面以外ではfalse。足した時刻と位置はこの実体が持つ。
 bool SceneLayout::AddDebugStrike(CinematicStage stage, float time)
 {
     if (!IsAtmospheric(stage)) return false;
@@ -204,6 +231,8 @@ bool SceneLayout::AddDebugStrike(CinematicStage stage, float time)
     return true;
 }
 
+// 今光らせる確認用の雷と、その年齢を返す。無ければ空。
+// 仕様: 一時停止中は実時間で、再生中は映像の時刻で年齢を測る。止めた画でも光って見えるようにするため。
 std::optional<std::pair<SceneLayout::DebugStrike, float>> SceneLayout::ActiveDebugStrike(
     CinematicStage stage, float time, bool playing) const
 {
@@ -222,6 +251,10 @@ std::optional<std::pair<SceneLayout::DebugStrike, float>> SceneLayout::ActiveDeb
     return std::nullopt;
 }
 
+// ---- 上書きの変更 ----
+// ずらしを設定する。0に戻す指定は上書き自体を消す。
+// 仕様: 番号や量が範囲外、または今と同じならfalseで何も変えない。
+// 順番: 変えたら版数を進める。描画側は版数を見て作り直すかどうか決める。
 bool SceneLayout::SetOffset(CinematicStage stage, std::uint32_t id, XMFLOAT3 offset)
 {
 
@@ -234,6 +267,7 @@ bool SceneLayout::SetOffset(CinematicStage stage, std::uint32_t id, XMFLOAT3 off
     return true;
 }
 
+// その物の上書きを消して元の位置へ戻す。消す物が無ければfalse。
 bool SceneLayout::Reset(CinematicStage stage, std::uint32_t id)
 {
 
@@ -243,6 +277,10 @@ bool SceneLayout::Reset(CinematicStage stage, std::uint32_t id)
 }
 
 
+// ---- シーンへの適用 ----
+// 上書きを今のシーンへ反映する。隠す物は外し、ずらす物は位置を足す。
+// 仕様: sceneは呼び側の物で、ここで書き換える。元の配置データ自体は変えない。
+// 前提: 影の範囲と氷の照明も一緒にずらす。物だけ動いて影や光が残る形にしない。
 void SceneLayout::Apply(CinematicStage stage, SceneSnapshot& scene) const
 {
 
@@ -282,6 +320,9 @@ void SceneLayout::Apply(CinematicStage stage, SceneSnapshot& scene) const
     }
 }
 
+// ---- 保存と読み込み ----
+// 保存先は利用者ごとの場所。配った先でも書き込める所に置く。
+// 失敗時: 場所が取れなければ例外。黙って別の所へ書かない。
 std::filesystem::path SceneLayout::StoragePath()
 {
 
@@ -294,6 +335,9 @@ std::filesystem::path SceneLayout::StoragePath()
     return std::filesystem::path(localAppData) / L"FRAGMENTS" / L"SceneLayout.txt";
 }
 
+// 保存済みのずらしを読む。ファイルが無ければfalseで、今の状態のまま帰る。
+// 仕様: 全部読めてから差し替える。途中で壊れていたら例外で、半端な配置を残さない。
+// 前提: 形式の版が合うこと。知らない場面や番号、重複は受け付けない。
 bool SceneLayout::Load(const std::filesystem::path& path)
 {
     std::ifstream file(path);
@@ -337,6 +381,9 @@ bool SceneLayout::Load(const std::filesystem::path& path)
     return true;
 }
 
+// ずらしを保存する。まず同じフォルダへ下書きを書いてから差し替える。
+// 所有権: 下書きファイルはこの関数が作り、成功したら本ファイルへ移す。失敗したら下書きを消す。
+// 失敗時: 例外。元の保存ファイルは差し替えの瞬間までそのまま残る。
 void SceneLayout::Save(const std::filesystem::path& path) const
 {
     const auto destination = std::filesystem::absolute(path);

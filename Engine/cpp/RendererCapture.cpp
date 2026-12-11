@@ -1,18 +1,24 @@
-﻿#include "Renderer.h"
+﻿// ============================================================
+// ファイル: RendererCapture.cpp
+// 描き終わった画面をCPU側へ読み戻す担当。PNG保存と生ピクセルの受け渡し。
+// 撮影は毎フレームの仕事ではないので、速さより「確実に今の絵が取れる」ことを優先する。
+// ============================================================
+#include "Renderer.h"
 #include "RendererResources.h"
 #include <d3d12sdklayers.h>
 #include <wincodec.h>
 #include <ostream>
 #include <cstring>
 
-// 描き終わった画面をCPU側へ読み戻す担当。PNG保存と生ピクセルの受け渡し。
-// 撮影は毎フレームの仕事ではないので、速さより「確実に今の絵が取れる」ことを優先する。
 using Microsoft::WRL::ComPtr;
 using namespace RendererDetail;
 
 
 
 // 直近に描いたフレームを読み戻す。描く前に呼ばれたら、古い絵を返さず止める。
+// 所有権: 読み戻しバッファは関数内のComPtr。コピーのフェンス完了を待ってからMapし、
+// 画素をvectorへ写してUnmapする。戻り値の所有は呼び出し側。
+// 前提: 直前にフレームを描いていること。描いていないと例外。
 std::vector<std::byte> Renderer::ReadbackFrame()
 {
 	// 先にGPU側のエラーを拾う。壊れた絵を正常な撮影結果として渡さないため。
@@ -88,6 +94,7 @@ void Renderer::CaptureFrameToRgba(std::ostream& output)
 
 
 // PNG保存はOS標準のWICに任せる。自前で圧縮を書く理由がない。
+// WICのComPtrは関数内だけで、書き終わったら解放してよい。失敗は例外。
 void Renderer::CaptureFrameToPng(const wchar_t* filePath)
 {
 	auto pixels = ReadbackFrame();

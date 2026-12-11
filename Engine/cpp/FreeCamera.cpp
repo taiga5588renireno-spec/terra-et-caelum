@@ -1,10 +1,17 @@
-﻿#include "FreeCamera.h"
+﻿// ============================================================
+// ファイル: FreeCamera.cpp
+// 再生カメラから引き継いで、手で見回せるカメラ。映像のカメラ自体は書き換えない。
+// 位置と向きだけを持ち、描画側が毎フレーム読む。
+// ============================================================
+#include "FreeCamera.h"
 
 #include <DirectXMath.h>
 #include <algorithm>
 #include <cmath>
 
 
+// 再生カメラの写しを受け取り、向きをyawとpitchへ逆算する。操作を始める前に1回呼ぶ。
+// 呼ばないと既定の位置・向きから始まる。回転は正規化してから使う。
 void FreeCamera::Anchor(const CameraState& camera)
 {
 
@@ -17,6 +24,8 @@ void FreeCamera::Anchor(const CameraState& camera)
 }
 
 
+// マウスの移動量（ピクセル）で見回す。pitchは真上・真下の手前で止め、yawは一周で巻き戻す。
+// ロールは持たない。結果はm_camera.rotationへ書き戻す。
 void FreeCamera::Look(float dx, float dy)
 {
 	if (dx == 0.0f && dy == 0.0f) return;
@@ -33,6 +42,9 @@ void FreeCamera::Look(float dx, float dy)
 }
 
 
+// 入力方向へseconds分だけ進む。fastで速度が変わる。
+// 入力の長さで割るので斜めでも速くならない。secondsに上限を付けて、引っかかり時の跳びを防ぐ。
+// 前後はyaw基準、upは世界の上方向。
 void FreeCamera::Move(float right, float up, float forward, float seconds, bool fast)
 {
 

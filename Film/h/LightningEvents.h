@@ -1,4 +1,10 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: LightningEvents.h
+// 嵐の雷をいつ、どこで光らせるかの表と、その形の作り方。
+// 光と音で同じ表を見ることで、光った場所と雷鳴の遅れが食い違わないようにする。
+// 時刻は本編全体の秒、長さはメートル。
+// ============================================================
+#pragma once
 
 #include "CinematicScene.h"
 #include <algorithm>
@@ -10,6 +16,9 @@
 
 namespace LightningEvents
 {
+    // 雷1発分。位置は、その時刻のカメラから前・右・上へ何メートルかで決める。
+    // seedが同じなら形も同じになる。thunderVolume / visibleChannelは音量と見える強さの割合。
+    // horizontalVioletは横向きの紫の雷にする印。
     struct Event
     {
         std::uint64_t id;
@@ -21,6 +30,7 @@ namespace LightningEvents
         bool horizontalViolet = false;
     };
 
+    // 時刻順に5発。最後の1発だけ画面が白く飛ぶ扱いになるので、順番を変えると演出が変わる。
     inline constexpr std::array<Event, 5> Events{{
         {1400, 55.42f, .82f, 60.0f, 11.0f, 14.0f, 33.0f, 601u, .48f, .48f, true},
         {1401, 56.80f, 1.00f, 63.0f, -19.0f, 9.0f, 24.0f, 817u, 0.60f, .015f},
@@ -37,6 +47,8 @@ namespace LightningEvents
         return DirectX::XMQuaternionNormalize(rotation);
     }
 
+    // 戻り値: 雷の中心のワールド座標（メートル）。
+    // カメラ基準で決めるので、カメラの動きを変えると雷の場所も付いて動く。
     inline DirectX::XMFLOAT3 Position(const Event& event)
     {
         using namespace DirectX;
@@ -52,6 +64,7 @@ namespace LightningEvents
         return result;
     }
 
+    // カメラから雷までの距離（メートル）。雷鳴の遅れと大きさに使う。
     inline float DistanceMetres(const Event& event)
     {
         using namespace DirectX;
@@ -73,6 +86,7 @@ namespace LightningEvents
         return attack * release;
     }
 
+    // その時刻の雷の状態。eventIndexがEventsの大きさと同じなら、光っている雷はない。
     struct State
     {
         std::size_t eventIndex = Events.size();
@@ -80,6 +94,8 @@ namespace LightningEvents
         DirectX::XMFLOAT3 position{};
     };
 
+    // absoluteTime: 本編全体の秒。光るのは発火から0.65秒だけ。
+    // 範囲外やNaNでは、何も光らない状態を返す。
     inline State Evaluate(float absoluteTime)
     {
         State result;
@@ -110,6 +126,8 @@ namespace LightningEvents
         return result;
     }
 
+    // 雷の線1本分。start / endのwは太さと明るさ。
+    // Boltは最大MaxSegments本までで、countが実際に使う本数。
     struct Segment
     {
         DirectX::XMFLOAT4 start{};  
@@ -124,6 +142,7 @@ namespace LightningEvents
         unsigned count = 0;
     };
 
+    // centerを中心に、seedから毎回同じ形を作る。状態を持たないので何度呼んでもよい。
     inline Bolt BuildBoltAt(const Event& event, DirectX::XMFLOAT3 center)
     {
         using namespace DirectX;

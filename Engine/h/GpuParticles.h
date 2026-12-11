@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: GpuParticles.h
+// 氷の粉・雨・森の塵をGPU側で動かして描く担当。CPUで1粒ずつ追わない。
+// 場面で粒の意味が変わるので、モードとフレーム入力で切り替える。
+// ============================================================
+#pragma once
 
 #include "QualitySettings.h"
 #include "RenderFrameCount.h"
@@ -7,8 +12,11 @@
 #include <wrl/client.h>
 #include <array>
 
+// 粒の意味。Iceは氷の粉、Rainは雨、Forestは森の塵と葉。
 enum class ParticleMode : UINT { Ice, Rain, Forest };
 
+// 1フレーム分の入力。参照で渡され、Renderの間だけ生きていればよい。
+// カメラ・風・光・時刻を集め、粒の内部状態は外へ出さない。
 struct GpuParticleFrame
 {
 	DirectX::XMFLOAT4X4 viewProjection{};  
@@ -41,6 +49,7 @@ struct GpuParticleFrame
 };
 
 struct ParticleCounts { UINT dust; UINT fragments; };
+// 品質ごとの粒数（塵／破片）。増やすほど密度は上がるが、そのまま重くなる。
 constexpr ParticleCounts GetParticleCounts(QualityPreset quality)
 {
 	switch (quality)
@@ -51,6 +60,7 @@ constexpr ParticleCounts GetParticleCounts(QualityPreset quality)
 	}
 }
 
+// 森用。画面を埋めすぎないよう、本編より控えめな個数。
 constexpr ParticleCounts GetForestParticleCounts(QualityPreset quality)
 {
 	switch (quality)
@@ -61,6 +71,7 @@ constexpr ParticleCounts GetForestParticleCounts(QualityPreset quality)
 	}
 }
 
+// 雨用。破片は使わないので0。
 constexpr ParticleCounts GetRainParticleCounts(QualityPreset quality)
 {
 	switch (quality)
@@ -73,11 +84,17 @@ constexpr ParticleCounts GetRainParticleCounts(QualityPreset quality)
 
 
 
+// パイプライン・粒バッファ・定数はComPtrで所有する。depthは借り物。
+// 差し替えたらRebindSceneDepthで知らせる。破棄・再生成前にGPU完了を待つこと。
 class GpuParticles final
 {
 public:
+	// deviceは保持する。depthは借り物で、使う間は呼び出し側が生かす。
 	GpuParticles(ID3D12Device* device, ID3D12Resource* depth);
+	// 深度の差し替え。リサイズ等で深度を作り直したらRenderより先に呼ぶ。
 	void RebindSceneDepth(ID3D12Resource* depth);
+	// 粒を更新してhdrRtvへ描く。commandsは借り物で、提出は呼び出し側。
+	// 前提: depthが読み取り可能で、frame.modeと場面が合っていること。
 	void Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv,
 		const GpuParticleFrame& frame);
 
@@ -85,6 +102,7 @@ private:
 	static constexpr UINT FrameCount = RenderFrameCount;
 	static constexpr UINT Capacity = 65536 + 4096;
 	static constexpr UINT ConstantBufferBytes = 512;
+	// HLSLのcbufferと1対1。順番を変えたらシェーダ側も合わせる。
 	struct alignas(16) Constants
 	{
 		DirectX::XMFLOAT4X4 viewProjection;
@@ -109,6 +127,8 @@ private:
 	void CreatePipeline();
 	void CreateResources(ID3D12Resource* depth);
 	void SetDepthDescriptor(ID3D12Resource* depth);
+	// 所有資源はこの下のComPtr群。m_mappedはm_constantsへの借りた書き込み先。
+	// m_particlesは更新と描画で状態が変わるので、m_particleStateで今の状態を追う。
 	Microsoft::WRL::ComPtr<ID3D12Device> m_device;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_heap;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_signature;

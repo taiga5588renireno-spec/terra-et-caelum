@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: AppShared.h
+// 分割した担当同士で同じ状態を見るための置き場。実体はMain.cppに1つだけ置く。
+// 画面・入力・書き出しで見ている状態が食い違わないようにしたい。
+// ============================================================
+#pragma once
 
 // 分割した各ファイルで共有する状態と定数。実体はMain.cppに置く。
 // 画面や入力の担当が分かれても、見ている状態は1つにしておきたいため。
@@ -26,6 +31,7 @@ namespace App
 	constexpr wchar_t WindowClassName[] = L"FRAGMENTSWindowClass";
 	constexpr wchar_t WindowTitle[] = L"\u6620\u50CF\u4F5C\u54C1";
 	constexpr wchar_t LichtungTitle[] = L"";
+	// 自由カメラのキー状態の並び。g_cameraKeysの添字と対応するので順番を変えない。
 	enum CameraKey { CameraLeft, CameraRight, CameraDown, CameraUp, CameraBack, CameraForward, CameraFast };
 	// タイトルは森林を長く見せて、雲海と嵐を短く挟む。
 	// 川辺の静けさから広がり、緊張感へ移って、また森林に戻る約48秒の巡り。
@@ -38,6 +44,9 @@ namespace App
 
 	constexpr double MeasuredTitleSeconds = TitleLoopSeconds + 2.0;
 
+	// 実体はMain.cppのグローバルで、プロセスが終わるまで生きる。ここは宣言だけ。
+	// g_renderer / g_audioはunique_ptrが持ち主で、終了処理では先にresetされる。
+	// 触る前に生成済みか（nullptrでないか）を見ること。HWNDは作った側が持ち、ここは参照用。
 	extern std::unique_ptr<Renderer> g_renderer;
 	extern std::unique_ptr<AudioSystem> g_audio;
 	extern CinematicSequence g_sequence;
@@ -73,6 +82,7 @@ namespace App
 	extern size_t g_profileLoopCursor;
 	extern std::uint64_t g_profileCaptionFirstFrame;
 
+	// 担当をまたぐ入口だけをここに並べる。呼ぶ順番の約束は各.cpp側に書く。
 	// 性能窓（PerformanceWindow.cpp）
 	void TogglePerformanceWindow(HWND owner);
 

@@ -1,4 +1,9 @@
-﻿#include "AudioTrack.h"
+﻿// ============================================================
+// ファイル: AudioTrack.cpp
+// 場面ごとの音量表を、時刻から今のミックスへ変える。再生はせず、数字だけ返す。
+// 場面の切替で急に変わらないよう境目をなだらかにし、雨と風は天気から足す。
+// ============================================================
+#include "AudioTrack.h"
 
 #include "AtmosphericWeather.h"
 #include "CinematicScene.h"
@@ -10,6 +15,8 @@
 namespace
 {
 
+	// カメラの高さで川の音を弱める。基準の高さを超えるほど、なだらかに落ちる形。
+	// heightが負なら水面の高さとして扱う。戻り値は倍率。
 	float RiverGainAtCameraHeight(float height)
 	{
 
@@ -18,6 +25,7 @@ namespace
 		return 1.0f / std::sqrt(1.0f + relativeHeight * relativeHeight);
 	}
 
+	// 0〜1の進みを、両端で緩やかな曲線へ変える。音量の段差を消すため。
 	float SmoothGainTransition(float progress)
 	{
 
@@ -26,6 +34,7 @@ namespace
 	}
 
 
+	// 環境音の切替は音量ではなくパワーで混ぜる。音量のまま線形に混ぜると真ん中で凹んで聞こえるため。
 	float BlendAmbienceGain(float outgoingGain, float incomingGain, float progress)
 	{
 
@@ -37,6 +46,9 @@ namespace
 }
 
 
+// その時刻の各音量を返す。frameのstage・elapsed・カメラ高さが材料で、天気は時刻から引く。
+// タイトルと終了では無音。forestOnlyでは森の音だけを、到着に合わせて川音を寄せながら返す。
+// 状態を持たないので何度呼んでも同じ結果になる。シークしてもそのまま使える。
 AudioMixState AudioTrack::Evaluate(const SequenceFrame& frame) const
 {
 	if (frame.stage == CinematicStage::Title || frame.stage == CinematicStage::End)
@@ -54,6 +66,8 @@ AudioMixState AudioTrack::Evaluate(const SequenceFrame& frame) const
 		mix.wind *= frame.forestAmbienceGain;
 		return mix;
 	}
+// ---- 場面の切替と全体の包絡 ----
+	// 境目の前後でだけ前後の場面を混ぜ、それ以外は今の場面の表をそのまま使う。
 	const float duration = CinematicSequence::SceneDuration;
 	const int sceneIndex = static_cast<int>(frame.elapsed / duration);
 	const int lastCueIndex = static_cast<int>(Cues.size()) - 1;

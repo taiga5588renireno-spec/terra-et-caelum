@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: Renderer.h
+// 描画全体の司令塔。影・反射・本編・水・空と雲・ポストの順序を決める。
+// シーンの評価は持たず、渡されたフレームをどう描くかだけを決める。
+// ============================================================
+#pragma once
 
 // Rendererの公開面と、1フレーム描くのに必要な状態を全部ここに集める。
 // デバイス生成・パス記録・資産アップロードの実装はRenderer*.cpp側に分けた。
@@ -64,6 +69,7 @@ struct RenderDrawStats : GpuProfiler::DrawWork
 	std::uint64_t impostorDrawCalls=0,reducedDrawCalls=0;
 	std::unordered_map<std::string,std::uint64_t> trianglesByModel;
 };
+// 本編・反射・影の描画統計の組。レポートと画面表示の材料。
 struct RenderSceneStats
 {
 	RenderDrawStats main, reflection, shadow;
@@ -73,6 +79,9 @@ struct RenderSceneStats
 class Renderer final
 {
 public:
+	// windowは借り物で所有しない。width／heightは初期の描画サイズ。
+	// 生成順はデバイス→ターゲット→パイプライン。失敗時は例外で知らせる前提。
+	// 破棄前にGPU完了を待ち、所有するComPtrと各担当を逆順に解放する。
 	Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu, bool titlePresentation, bool displayPacing);
 	~Renderer();
 
@@ -81,12 +90,16 @@ public:
 
 // 入口はここだけ。影→反射→本編→水→空/雲→ポストの順序はRender側で固定する。
 	void Render(const SequenceFrame& frame, const CameraState* freeCamera = nullptr);
+	// layoutは参照だけ保持する。Rendererより長く生きている必要がある。
 	void SetSceneLayout(const SceneLayout& layout) { m_sceneLayout = &layout; }
 	void SetTitlePresentation(bool enabled) { m_titlePresentation = enabled; }
+	// frame時点の配置を、編集・表示側が使う形で返す。所有権は呼び出し側へ移る。
 	std::vector<SceneLayoutObject> MapObjects(const SequenceFrame& frame) const;
 // リサイズとキャプチャはGPUが触っている資源を差し替える。安全側に倒して待ってから行う。
 	void Resize(UINT width, UINT height);
+	// 現在の絵をPNGへ書き出す。filePathは書き込み可能なパス前提。
 	void CaptureFrameToPng(const wchar_t* filePath);
+	// 生のRGBAをoutputへ流す。ストリームの寿命と失敗確認は呼び出し側。
 	void CaptureFrameToRgba(std::ostream& output);
 	bool HasCinematicMenu() const { return m_cinematicMenuAvailable; }
 	float RenderAspect() const { return static_cast<float>(m_width) / m_height; }
@@ -94,6 +107,7 @@ public:
 	void SetLightMask(UINT mask) { m_lightMask = mask; }
 // ここから下の切り替えは、見た目の問題か速度の問題かを切り分けるためのスイッチ。
 // 全部切れるようにしておくと、重い・おかしいの原因を1つずつ潰せる。
+	// 画質を切り替える。資源の作り直しを伴うので、描画の合間に呼ぶ。
 	void SetQuality(QualityPreset preset);
 	void SetShadowsEnabled(bool enabled) { m_shadowsEnabled = enabled; }
 	void SetShadowDemo(bool enabled)
@@ -134,6 +148,7 @@ public:
 		m_postDemo = enabled;
 	}
 // プロファイラは常時ONにしない。計測自体がフレームを変えてしまうため。
+	// GPU側の検証を有効化する。問題の切り分け用で、通常は使わない。
 	void ValidateGpu();
 	void SetProfilerEnabled(bool enabled) { m_profilerEnabled=enabled; }
 	void SetPresentationSync(bool enabled) { m_presentationSync=enabled; }
@@ -147,10 +162,14 @@ public:
 		m_profileTitleTime = titleTime;
 		m_profileLoopWork = loopWork;
 	}
+	// 計測結果を回収する。drain=trueなら残りも待って集める。
 	std::vector<GpuProfiler::Result> CollectProfileResults(bool drain=false);
+	// 最新の計測結果。無ければnullptr。次のフレームで無効になり得る。
 	const GpuProfiler::Result* LatestProfile() const;
+	// GPUの素性と解像度を返す。数字を比べる時の前提として残す。
 	RenderProfileDevice ProfileDeviceInfo() const;
 	const RenderSceneStats& SceneStatistics() const { return m_sceneStats; }
+	// 雲の履歴が使えた／捨てた回数。条件が厳しすぎないか見るため。
 	std::array<std::uint64_t,2> CloudHistoryCounts() const;
 
 private:
@@ -283,6 +302,7 @@ private:
 	std::vector<ProductionModel> m_productionModels;
 	std::vector<ProductionMaterial> m_productionMaterials;
 	SceneSnapshot m_productionForest;
+	// 借りた参照。所有しないので、配置側が先に消えないことが前提。
 	const SceneLayout* m_sceneLayout = nullptr;
 	SceneSnapshot m_editedForest;
 	std::uint64_t m_layoutRevision = 0;
@@ -346,6 +366,7 @@ private:
 	UINT m_presentInterval = 1;
 
 // 可視判定の結果は小さく持つ。描画時に必要な番号と深度だけあれば足りる。
+	// objectはシーン側への借りたポインタ。描画の間だけ有効で、保持しない。
 	struct VisibleDraw
 	{
 		const SceneObject* object;
@@ -362,6 +383,7 @@ private:
 	bool m_shadowsEnabled = true;
 	bool m_shadowDemo = false;
 // 空・雲・水・ポストは担当を分けた。Rendererは順序と受け渡しだけ見る。
+	// 各担当はunique_ptrで所有する。生成は資源が揃ってから、破棄はGPU完了後。
 	std::unique_ptr<PostProcess> m_postProcess;
 	bool m_cinematicMenuAvailable = false;
 	std::unique_ptr<GpuParticles> m_gpuParticles;

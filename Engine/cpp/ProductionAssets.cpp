@@ -1,4 +1,9 @@
-﻿#include "ProductionAssets.h"
+﻿// ============================================================
+// ファイル: ProductionAssets.cpp
+// .fmeshを読み、壊れた素材を描画へ渡さない。描画範囲とチャンクもここで作る。
+// 外部ファイル前提で上限と整合を全部見る。読めたものだけAssetMeshで返す。
+// ============================================================
+#include "ProductionAssets.h"
 #include <Windows.h>
 #include <algorithm>
 #include <bit>
@@ -11,6 +16,8 @@
 
 namespace
 {
+// .fmeshを読むための残量管理付き読み手。streamはこのオブジェクトが所有する。
+// 上限を超えるファイルは開いた時点で例外。読み過ぎ・途中切れも例外で止める。
 class Reader
 {
   public:
@@ -25,6 +32,8 @@ class Reader
         if (remaining > 256u * 1024u * 1024u)
             throw std::runtime_error("Production mesh exceeds 256 MiB limit.");
     }
+    // destinationへbytes分書く。書ける領域は呼び出し側が用意する前提。
+    // 残量を超えたら読まずに例外。
     void Read(void *destination, std::size_t bytes)
     {
 
@@ -40,6 +49,7 @@ class Reader
         Read(&value, sizeof(T));
         return value;
     }
+    // 長さ付き文字列を読む。長過ぎるものと埋め込みnullは素材側の異常として例外。
     std::string String()
     {
 
@@ -62,6 +72,7 @@ class Reader
     std::ifstream stream;
     std::size_t remaining = 0;
 };
+// 材質の値にNaNや無限が混ざっていたら例外。描画側で静かに壊れるより先に止める。
 void Finite(const DirectX::XMFLOAT4 &value)
 {
 
@@ -70,6 +81,10 @@ void Finite(const DirectX::XMFLOAT4 &value)
 }
 }  
 
+// ---- メッシュ読み込みと検証 ----
+// .fmeshを読み、検証を通ったものだけAssetMeshで返す。所有は戻り値。
+// テクスチャはパスだけ解決する（実読みはRendererAssets側）。同じフォルダ内の名前だけ許す。
+// 失敗時は例外で、部分的な結果は返さない。検証の順は件数→材質と範囲→頂点と索引→残りデータ。
 AssetMesh LoadProductionMesh(const std::filesystem::path &path)
 {
     Reader reader(path);
@@ -95,6 +110,7 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
         minimum.y > maximum.y || minimum.z > maximum.z)
         throw std::runtime_error("Invalid production mesh bounds.");
 
+// ---- マテリアルと描画範囲 ----
     const auto folder = path.parent_path();
     for (std::uint32_t i = 0; i < materialCount; ++i)
     {
@@ -134,6 +150,8 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
             throw std::runtime_error("Invalid production mesh range.");
         mesh.ranges.push_back(range);
     }
+// ---- 頂点・索引の検証 ----
+    // 件数の上限を通してから確保する。壊れた件数で巨大な確保をしないため。
     mesh.vertices.resize(vertexCount);
     mesh.indices.resize(indexCount);
     reader.Read(mesh.vertices.data(), mesh.vertices.size() * sizeof(SceneVertex));
@@ -163,6 +181,9 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
         mesh.boundingSphereRadius = std::max(mesh.boundingSphereRadius, std::sqrt(radiusSquared));
     }
 
+// ---- チャンク分割 ----
+    // 大きな範囲は描く前に切れるよう、場所や個数でチャンクへ分ける。
+    // 葉はセルの単位で索引を並べ替えるので、範囲内の三角形の順序は変わる前提で使う。
     for (auto &range : mesh.ranges)
     {
         const auto boundsFor = [&](std::uint32_t firstIndex, std::uint32_t count)
@@ -237,6 +258,8 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
     return mesh;
 }
 
+// 素材フォルダは実行ファイルの隣のAssets/Production。作業フォルダに依存させない。
+// 実行ファイルの場所が取れなければ例外。
 std::filesystem::path ProductionAssetFolder()
 {
 
@@ -247,6 +270,9 @@ std::filesystem::path ProductionAssetFolder()
     return std::filesystem::path(executable).parent_path() / L"Assets" / L"Production";
 }
 
+// 実素材を全部読み、範囲とテクスチャの存在を確かめる。壊した一時ファイルが
+// 拒否されることも見る。戻り値0が成功、失敗は例外。一時ファイルは例外時も消える。
+// 実素材がある環境前提なので、素材が無い場所では失敗する。通常再生からは呼ばない。
 int RunProductionAssetSelfTest()
 {
 
@@ -298,6 +324,7 @@ int RunProductionAssetSelfTest()
     std::vector<char> bytes((std::istreambuf_iterator<char>(original)), {});
     const auto temporary = std::filesystem::temp_directory_path() /
                            (L"fragments-mesh-validation-" + std::to_wstring(GetCurrentProcessId()) + L".fmesh");
+    // 一時ファイルの後始末。例外で抜けても消えるようデストラクタに寄せる。
     struct Cleanup
     {
         std::filesystem::path path;

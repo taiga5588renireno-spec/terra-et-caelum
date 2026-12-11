@@ -1,4 +1,10 @@
-﻿#include "Renderer.h"
+﻿// ============================================================
+// ファイル: Main.cpp
+// 起動からタイトル、本編再生までの入口。描画や音そのものは持たず、どの画面をいつ出すかをここで決める。
+// 計測・撮影・自己テストも同じ入口から分岐させる。無指定起動はタイトルで、森林→雲海→嵐→森林を約48秒巡り、Enterで本編へ入る。
+// ============================================================
+
+#include "Renderer.h"
 #include "AudioSystem.h"
 #include "AudioTrack.h"
 #include "GpuCapture.h"
@@ -39,6 +45,10 @@
 // 描画や音そのものは持たず、どの画面をいつ出すかをここで決める。
 // 計測・撮影・自己テストも同じ入口から分岐させる。
 
+// ---- 共有状態の実体 ----
+// 所有権: Rendererと音はここがunique_ptrで持ち、終了時や例外時にここで手放す。
+// 他のファイルはAppShared.h経由で借りるだけ。実体を二重に作らない。
+// 順番: 窓を作る→描画と音を立ち上げる→再生ループ。後片付けは音→描画→窓の順。
 namespace App
 {
 	std::unique_ptr<Renderer> g_renderer;
@@ -76,6 +86,8 @@ namespace App
 	size_t g_profileLoopCursor = 0;
 	std::uint64_t g_profileCaptionFirstFrame = 0;
 
+	// 仕様: 理由をファイルへ残し、人が触る起動なら画面にも出す。
+	// 前提: 無人起動（撮影・計測）では画面を出さない。止まって待つ形にしないため。
 	// 起動で落ちたら理由を残す。何も出ずに閉じるのが一番直しにくい。
 	void ReportApplicationError(const std::exception& error)
 	{
@@ -90,6 +102,10 @@ namespace App
 // wWinMainの中は今まで通り短く書く。共有状態はAppに置いたまま、ここだけ名前を省く。
 using namespace App;
 
+// ---- 入口 ----
+// 仕様: 引数無しはタイトル。確認用の引数があれば撮影・計測・自己テストへ分岐する。
+// 失敗時: 引数の組み合わせが合わなければ何も開かずに終わる。半端な状態で再生しない。
+// 所有権: 本窓はここで作り、ここで閉じる。Rendererは本窓が生きている間だけ使う。
 // 引数で起動の仕方を選ぶ。何も付けなければタイトル、付けた場合は撮影や計測など確認用に回す。
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
@@ -154,6 +170,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 	std::filesystem::path bgmPath;
 	std::wistringstream arguments(commandLine ? commandLine : L"");
 	std::wstring option;
+	// ---- 起動引数の読み取り ----
 	// 確認用の指定をここで全部読む。本編の再生条件と混ざらないよう、入口で振り分ける。
 	while (arguments >> option)
 	{
@@ -342,6 +359,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			option==L"--render-self-test" || option==L"--sequence-self-test" || option==L"--audio-self-test" ||
 			option==L"--asset-self-test") legacyTestOrCaptureSeen = true;
 	}
+	// ---- 起動の仕方の確定 ----
+	// ここから先は組み合わせの検査。合わない指定は窓を作る前に止める。
 	const bool capture = captureOnce || capturePbr || captureGBuffer || captureCustom;
 	const bool profileEnabled = !profile.csvPath.empty();
 	const bool noArguments = !commandLine ||
@@ -431,6 +450,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		catch(const std::exception& error) {g_unattended=true;ReportApplicationError(error);return 1;}
 	}
 
+	// ---- 窓と描画・音の立ち上げ ----
 	// 窓を作る。タイトルでは題名も消して、絵だけが残る形にする。
 	WNDCLASSEXW windowClass{};
 	windowClass.cbSize = sizeof(windowClass);
@@ -479,6 +499,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		if (g_titleMode && !g_unattended && !windowed) SetBorderlessOutput(window, true);
 		RECT client{};
 		GetClientRect(window, &client);
+		// 所有権: g_renderer/g_audioへ入れた時点で実体はApp共有が持つ。
+		// 編集窓や性能窓へ渡すのは参照だけなので、閉じる順番は子窓→音→描画→本窓を守る。
 		// 描画と音をここで立ち上げる。メニューや計測は、通常再生のときだけ付ける。
 		const bool showCinematicMenu = menuSelfTest || (!g_titleMode && !g_unattended && !forestOnly && !gpuCapture &&
 			!debugGBuffer && !shadowDemo && !postDemo && !assetDemo && waterView == 0);
@@ -560,6 +582,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			return 0;
 		}
 
+		// ---- 確認用の分岐 ----
+		// 仕様: 決まった時刻で1コマずつ描いて標準出力へ流す。実時間では進めない。
+		// 前提: 受け取る側が読み続けること。ここではファイルへ直接書かない。
 		// 提出用にタイトルから本編まで通して書き出す。普段の再生と同じ絵を、決まった時刻で残す。
 		if (exportSubmission)
 		{
@@ -708,6 +733,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			UnregisterClassW(WindowClassName, instance);
 			return 0;
 		}
+		// ---- 通常再生 ----
 		// ここから通常再生。タイトルで待つか、本編を進めるかを毎フレーム決める。
 		ShowWindow(window, g_unattended ? SW_HIDE : profile.fullFilm ? SW_SHOWNORMAL : showCommand);
 		if (profile.fullFilm && !profile.hiddenFullFilm)
@@ -750,6 +776,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			profileProgress->Publish(phase, completed, total);
 			loopWork.previousProgressPublishMs += Milliseconds(LoopClock::now() - begin).count();
 		};
+		// 仕様: 入力を捌くか、1フレーム進めて描くか、どちらかだけやる。
+		// 順番: 時刻を決める→音と絵へ同じ状態を渡す→描く→計測を集める。
+		// 前提: g_renderer/g_audioが生きていること。終了通知が来たらループを抜けて後片付けへ。
 		// メインループ。入力を捌くか、1フレーム進めて描くか、どちらかだけやる。
 		while (message.message != WM_QUIT)
 		{

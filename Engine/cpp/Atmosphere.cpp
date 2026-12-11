@@ -1,7 +1,10 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: Atmosphere.cpp
 // 空と霧。雲より手前の空気感を、深度を見ながら全画面1パスで HDR に重ねる。
 // 問題は遠景が素の色のままだと地形と空が浮いて見えること。
 // 考えは距離と高さで霧を積み、影のカスケードも見て光の当たり方をそろえること。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "Atmosphere.h"
 
 #include <Windows.h>
@@ -51,6 +54,8 @@ UINT FogSteps(QualityPreset quality)
 
 
 // 生成時に定数サイズを固定で確認する。HLSL 側とずれたら描画前に気付きたい。
+// 所有権: deviceはComPtrで保持する。depth・影・反射深度はSRVへ焼く借り物で、
+// 差し替えたらRebindResourcesかResizeで張り直す。定数はMapしっぱなしで破棄時にUnmapする。
 Atmosphere::Atmosphere(ID3D12Device *device, ID3D12Resource *depth, ID3D12Resource *directionalShadow,
                        ID3D12Resource *reflectionDepth)
     : m_device(device)
@@ -171,6 +176,8 @@ void Atmosphere::CreateConstantBuffers()
 
 
 // 深度や影が差し替わったら SRV を張り替える。古い深度を指したままだと霧の距離が嘘になる。
+// 前提: depthは必須でnullなら例外。GPUが古い深度や影を読んでいる最中に張り替えない
+// （差し替え側で完了を待つ）。SRVは資源を所有しない。
 void Atmosphere::RebindResources(ID3D12Resource *depth, ID3D12Resource *directionalShadow,
                                  ID3D12Resource *reflectionDepth)
 {
@@ -213,6 +220,8 @@ void Atmosphere::Resize(UINT width, UINT height, ID3D12Resource *depth, ID3D12Re
 
 
 // 空も霧も切れているフレームは何も積まない。無駄な全画面パスを回さないため。
+// 前提: commandsとhdrRtvは借り物。frameIndexとviewIndexが枠の範囲外なら例外。
+// 定数はその枠へ直接書くので、枠をGPUが読み終わってから呼ぶ。
 void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv,
                         const AtmosphereFrame &frame, const D3D12_RECT *reflectionRect)
 {

@@ -1,4 +1,9 @@
-﻿#pragma once
+﻿// ============================================================
+// ファイル: AtmosphericWeather.h
+// 90秒の映像の中で、雲・雨・風が時刻とともにどう変わるかを決める。
+// 描画はしない。絶対時刻から今の天候を一意に返すので、シークしても絵がぶれない。
+// ============================================================
+#pragma once
 
 #include "CinematicScene.h"
 #include <algorithm>
@@ -9,6 +14,8 @@
 
 namespace AtmosphericWeather
 {
+    // ある時刻の天候。雲の上下限・覆い・嵐／雨の強さ・風をまとめた値。
+    // 値渡しで所有権の問題はない。windDisplacementは開始からの累積移動量。
     struct State
     {
         float cloudBottom = 17.0f;
@@ -25,6 +32,7 @@ namespace AtmosphericWeather
         std::array<float, 3> meanWind{0.7f, 0.0f, 0.2f};
     };
 
+    // firstからlastへ滑らかに0→1になる割合。範囲外は0／1に張り付く。
     inline float Ramp(float time, float first, float last)
     {
 
@@ -33,6 +41,8 @@ namespace AtmosphericWeather
         return amount * amount * (3.0f - 2.0f * amount);
     }
 
+    // Rampの積分。風速が変わる間の移動量を、フレーム積分なしに時刻から求めるため。
+    // これでシークやフレーム落ちでも雲の位置がずれない。
     inline float IntegratedRamp(float time, float first, float last)
     {
         const float duration = last - first;
@@ -44,6 +54,8 @@ namespace AtmosphericWeather
     }
 
 
+    // 絶対時刻（秒、0〜90に丸める）から天候を返す。非有限値は0秒として扱う。
+    // 嵐の到来・雨・晴れ上がりの境目はこの関数の中だけに置く。
     inline State Evaluate(float absoluteTime)
     {
         const float time = std::isfinite(absoluteTime) ? std::clamp(absoluteTime, 0.0f, 90.0f) : 0.0f;
@@ -81,6 +93,7 @@ namespace AtmosphericWeather
         return result;
     }
 
+    // 時刻で雲海／嵐／嵐の後カメラへ切り替える。境目はEvaluateの天候と揃える。
     inline CameraState CameraAt(float absoluteTime)
     {
 
@@ -89,6 +102,7 @@ namespace AtmosphericWeather
         return EvaluateAfterStormCamera(std::clamp(absoluteTime - 72.0f, 0.0f, 18.0f));
     }
 
+    // 前後を少しずらして差分を取る。雨や粒をカメラの動きに合わせるための速度。
     inline std::array<float, 3> CameraVelocity(float absoluteTime)
     {
 

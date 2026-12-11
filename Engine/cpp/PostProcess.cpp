@@ -1,4 +1,10 @@
-﻿#include "../h/PlaybackShader.h"
+﻿// ============================================================
+// ファイル: PostProcess.cpp
+// 最終画作りの担当。HDRで描いた絵に、動きのぼけ・被写界深度・ブルームを乗せて出力へ落とす。
+// 問題は、明るい水面の光や木漏れ日を潰さず、映像らしい柔らかさにすること。
+// 各効果はフルスクリーンのパスを繋ぐ形にして、切ればその段だけ素通りできるようにした。
+// ============================================================
+#include "../h/PlaybackShader.h"
 #include "PostProcess.h"
 
 #include <Windows.h>
@@ -8,9 +14,6 @@
 #include <stdexcept>
 #include <string>
 
-// 最終画作りの担当。HDRで描いた絵に、動きのぼけ・被写界深度・ブルームを乗せて出力へ落とす。
-// 問題は、明るい水面の光や木漏れ日を潰さず、映像らしい柔らかさにすること。
-// 各効果はフルスクリーンのパスを繋ぐ形にして、切ればその段だけ素通りできるようにした。
 using Microsoft::WRL::ComPtr;
 
 namespace
@@ -43,6 +46,8 @@ namespace
 
 
 // パイプラインを先に作り、次に中間ターゲットを用意する。深度と速度は外のものを借りる。
+// 所有権: deviceとoverlayAtlasはComPtrで保持する。depthとvelocityはSRVへ焼く借り物で、
+// 差し替えたらResizeで張り直す。中間ターゲットはこのクラス所有。
 PostProcess::PostProcess(ID3D12Device* device, UINT width, UINT height,
 	ID3D12Resource* depth, ID3D12Resource* velocity, ID3D12Resource* overlayAtlas)
 	: m_device(device), m_overlayAtlas(overlayAtlas), m_width(width), m_height(height)
@@ -221,6 +226,8 @@ void PostProcess::CreateTargets(ID3D12Resource* depth, ID3D12Resource* velocity)
 
 
 // サイズ変更では中間ターゲットだけ作り直す。パイプラインは解像度に依存しない。
+// 前提: 呼ぶ前にGPUが旧ターゲットを読み終わっていること。旧ターゲットはResetして作り直す。
+// depthとvelocityは新しい借り物を渡す。
 void PostProcess::Resize(UINT width, UINT height, ID3D12Resource* depth, ID3D12Resource* velocity)
 {
 
@@ -282,6 +289,8 @@ void PostProcess::Composite(ID3D12GraphicsCommandList* commands, UINT table,
 
 // 流れは、モーション→被写界深度→ブルーム→最終合成。効果を切るとその段を飛ばす。
 // 順番を固定するのは、ぼけの重なり方で絵の印象が変わるため。比べながら決めた並びを守る。
+// 前提: commandsとoutputは借り物。入力の深度・速度・シーン色が今のフレームのものであること。
+// 中間ターゲットの状態は各段で描画先⇔読み取りを切り替え、終わったら読み取りへ戻す。
 void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPTOR_HANDLE output,
 	const PostProcessSettings& settings)
 {

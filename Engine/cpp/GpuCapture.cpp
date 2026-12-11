@@ -1,4 +1,9 @@
-﻿#include "GpuCapture.h"
+﻿// ============================================================
+// ファイル: GpuCapture.cpp
+// PIXの区間名付けと、RenderDocキャプチャの開始・終了。重い所を後で開いて見る入口。
+// RenderDoc経由で起動していないと、キャプチャは例外で止める。
+// ============================================================
+#include "GpuCapture.h"
 #include "../ThirdParty/RenderDoc/renderdoc_app.h"
 #include <cstdint>
 #include <pix3.h>
@@ -7,6 +12,8 @@
 
 namespace
 {
+// 読み込み済みのrenderdoc.dllからAPIを引く。戻り値の所有はRenderDoc側で、解放しない。
+// RenderDoc経由で起動していない・APIが取れない場合は例外。
 RENDERDOC_API_1_6_0 *CaptureApi()
 {
 
@@ -21,6 +28,8 @@ RENDERDOC_API_1_6_0 *CaptureApi()
 }
 }  
 
+// 区間の開始と終了をスコープの寿命に合わせる。commandsは借り物で、
+// スコープを抜けるまでコマンドリストが生きている前提。labelは開始時点で渡す。
 GpuEventScope::GpuEventScope(ID3D12GraphicsCommandList *commands, const char *label) : m_commands(commands)
 {
 
@@ -32,6 +41,8 @@ GpuEventScope::~GpuEventScope()
     PIXEndEvent(m_commands);
 }
 
+// キャプチャを開始する。pathTemplateが空なら例外。親フォルダは無ければ作る。
+// 開始できたかその場で確かめ、できていなければ例外。EndGpuCaptureと対で呼ぶ。
 void BeginGpuCapture(HWND window, const std::filesystem::path &pathTemplate)
 {
     if (pathTemplate.empty())
@@ -48,6 +59,8 @@ void BeginGpuCapture(HWND window, const std::filesystem::path &pathTemplate)
         throw std::runtime_error("RenderDoc did not start capturing.");
 }
 
+// キャプチャを終え、最新ファイルのパスを返す。ファイルの存在まで確かめてから返す。
+// Beginしていない・成果物が無い場合は例外。
 std::filesystem::path EndGpuCapture(HWND window)
 {
     auto *api = CaptureApi();
