@@ -1,0 +1,515 @@
+﻿#include "SceneMapWindow.h"
+
+#include "Renderer.h"
+
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+
+namespace
+{
+    constexpr wchar_t MapClass[] = L"FragmentsSceneMap";
+    constexpr int StageControl = 1;
+    constexpr int SaveControl = 2;
+    constexpr int ResetControl = 3;
+    constexpr int FitControl = 4;
+    constexpr int VisibilityControl = 5;
+    constexpr int StrikeControl = 6;
+    constexpr std::array<const wchar_t*, 5> StageNames{L"ICE", L"FOREST", L"CLOUD", L"STORM", L"AFTER STORM"};
+    constexpr COLORREF Background = RGB(19, 25, 34);
+    constexpr COLORREF Grid = RGB(46, 59, 73);
+    constexpr COLORREF Text = RGB(225, 235, 244);
+    constexpr COLORREF Marker = RGB(104, 177, 190);
+    constexpr COLORREF Selected = RGB(255, 190, 103);
+
+    RECT MapRect(const RECT& client)
+    {
+
+        return {18, 86, std::max(19L, client.right - 18), std::max(87L, client.bottom - 60)};
+    }
+
+    float MapScale(const RECT& rect, float width, float depth)
+    {
+
+        const float pixelsPerMetreX = static_cast<float>(rect.right - rect.left) / width;
+        const float pixelsPerMetreZ = static_cast<float>(rect.bottom - rect.top) / depth;
+        return std::min(pixelsPerMetreX, pixelsPerMetreZ);
+    }
+
+    HWND AddControl(HWND parent, const wchar_t* kind, const wchar_t* text, DWORD style,
+        int x, int id, int width, int height, int y = 16)
+    {
+
+        const HWND control = CreateWindowExW(0, kind, text, WS_CHILD | WS_VISIBLE | style,
+            x, y, width, height, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        return control;
+    }
+}
+
+void SceneMapWindow::Toggle(HWND owner, Renderer& renderer, CinematicSequence& sequence, SceneLayout& layout, bool visible)
+{
+
+    if (IsOpen()) { Close(); return; }
+    const auto instance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(owner, GWLP_HINSTANCE));
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = WindowProcedure;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.lpszClassName = MapClass;
+    if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return;
+
+    m_renderer = &renderer;
+    m_sequence = &sequence;
+    m_layout = &layout;
+    m_owner = owner;
+
+    const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW, MapClass, L"\u30b7\u30fc\u30f3\u30de\u30c3\u30d7",
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 700, 560,
+        owner, nullptr, instance, this);
+    if (window && visible)
+    {
+        ShowWindow(window, SW_SHOWNORMAL);
+        SetFocus(window);
+    }
+}
+
+void SceneMapWindow::Close()
+{
+
+    if (m_window) DestroyWindow(m_window);
+}
+
+LRESULT CALLBACK SceneMapWindow::WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+
+    if (message == WM_NCCREATE)
+    {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        auto* map = static_cast<SceneMapWindow*>(create->lpCreateParams);
+        map->m_window = window;
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(map));
+    }
+    auto* map = reinterpret_cast<SceneMapWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!map) return DefWindowProcW(window, message, wParam, lParam);
+    if (message == WM_NCDESTROY)
+    {
+        map->m_window = nullptr;
+        PostMessageW(map->m_owner, ClosedMessage, 0, 0);
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+    return map->OnMessage(message, wParam, lParam);
+}
+
+LRESULT SceneMapWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
+{
+    switch (message)
+    {
+    case WM_CREATE:
+    {
+
+        if (m_sequence->CurrentFrame().stage == CinematicStage::End)
+            m_sequence->SeekBy(-0.5f * CinematicSequence::SceneDuration);
+        if (m_sequence->CurrentFrame().playing) m_sequence->TogglePause();
+        m_scenes = AddControl(m_window, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 18, StageControl, 200, 210);
+        for (const auto* name : StageNames)
+            SendMessageW(m_scenes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        const int current = std::clamp(static_cast<int>(m_sequence->CurrentFrame().stage) -
+            static_cast<int>(CinematicStage::Ice), 0, 4);
+        SendMessageW(m_scenes, CB_SETCURSEL, current, 0);
+        EnableWindow(m_scenes, !m_sequence->ForestOnly());
+        AddControl(m_window, L"BUTTON", L"\u4fdd\u5b58", BS_PUSHBUTTON, 234, SaveControl, 72, 30);
+        AddControl(m_window, L"BUTTON", L"\u9078\u629e\u3092\u5143\u306b\u623b\u3059", BS_PUSHBUTTON, 318, ResetControl, 135, 30);
+        AddControl(m_window, L"BUTTON", L"\u5168\u4f53\u3092\u8868\u793a", BS_PUSHBUTTON, 465, FitControl, 110, 30);
+        AddControl(m_window, L"BUTTON", L"\u8868\u793a\u5207\u66ff", BS_PUSHBUTTON, 585, VisibilityControl, 85, 30);
+        AddControl(m_window, L"BUTTON", L"\u96f7\u3092\u8ffd\u52a0", BS_PUSHBUTTON, 575, StrikeControl, 95, 28, 48);
+        m_objects = m_renderer->MapObjects(m_sequence->CurrentFrame());
+        m_selected.reset();
+        Refit();
+        return 0;
+    }
+    case WM_GETMINMAXINFO:
+    {
+        auto& info = *reinterpret_cast<MINMAXINFO*>(lParam);
+        info.ptMinTrackSize = {700, 370};
+        return 0;
+    }
+    case WM_COMMAND:
+
+        if (LOWORD(wParam) == StageControl)
+        {
+            if (HIWORD(wParam) != CBN_SELCHANGE) return 0;
+            SetStage(static_cast<int>(SendMessageW(m_scenes, CB_GETCURSEL, 0, 0)));
+        }
+        else if (HIWORD(wParam) != BN_CLICKED) return 0;
+        if (LOWORD(wParam) == SaveControl) Save();
+        if (LOWORD(wParam) == ResetControl && m_selected)
+        {
+            const auto stage = m_sequence->CurrentFrame().stage;
+            const auto index = *m_selected;
+            if (m_layout->Reset(stage, m_objects[index].id))
+            {
+                m_dirty = true;
+                m_objects = m_renderer->MapObjects(m_sequence->CurrentFrame());
+            }
+        }
+        if (LOWORD(wParam) == FitControl) Refit();
+        if (LOWORD(wParam) == VisibilityControl && m_selected)
+            m_layout->ToggleVisibility(m_sequence->CurrentFrame().stage, m_objects[*m_selected].id);
+        if (LOWORD(wParam) == StrikeControl)
+        {
+            const auto frame = m_sequence->CurrentFrame();
+            m_layout->AddDebugStrike(frame.stage, frame.stageTime);
+        }
+        SetFocus(m_window);
+        InvalidateRect(m_window, nullptr, FALSE);
+        return 0;
+    case WM_LBUTTONDOWN:
+        SetFocus(m_window);
+        Select({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        return 0;
+    case WM_MOUSEMOVE:
+        if (m_dragging) Drag({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        return 0;
+    case WM_LBUTTONUP:
+        if (m_dragging)
+        {
+            Drag({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+            ReleaseCapture();
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        m_dragging = false;
+        return 0;
+    case WM_MOUSEWHEEL:
+    {
+        POINT mouse{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ScreenToClient(m_window, &mouse);
+        RECT client{};
+        GetClientRect(m_window, &client);
+        const auto rect = MapRect(client);
+        if (m_dragging || !PtInRect(&rect, mouse)) return 0;
+
+        const float before = MapScale(rect, m_mapWidth, m_mapDepth);
+        const float multiplier = GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? 0.8f : 1.25f;
+        m_mapWidth = std::clamp(m_mapWidth * multiplier, 2.0f, 4000.0f);
+        m_mapDepth = std::clamp(m_mapDepth * multiplier, 2.0f, 4000.0f);
+        const float after = MapScale(rect, m_mapWidth, m_mapDepth);
+        const float centrePixelX = (rect.left + rect.right) * 0.5f;
+        const float centrePixelY = (rect.top + rect.bottom) * 0.5f;
+        const float metresPerPixelChange = 1.0f / before - 1.0f / after;
+        m_centerX += (mouse.x - centrePixelX) * metresPerPixelChange;
+        m_centerZ -= (mouse.y - centrePixelY) * metresPerPixelChange;
+        InvalidateRect(m_window, nullptr, FALSE);
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (wParam == VK_ESCAPE || wParam == VK_BACK) { Close(); return 0; }
+        if (wParam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) { Save(); return 0; }
+        if (m_selected)
+        {
+            const float step = (GetKeyState(VK_SHIFT) & 0x8000) ? 2.0f : 0.25f;
+            switch (wParam)
+            {
+            case VK_LEFT: Nudge(-step, 0, 0); return 0;
+            case VK_RIGHT: Nudge(step, 0, 0); return 0;
+            case VK_UP: Nudge(0, 0, step); return 0;
+            case VK_DOWN: Nudge(0, 0, -step); return 0;
+            case VK_PRIOR: Nudge(0, step, 0); return 0;
+            case VK_NEXT: Nudge(0, -step, 0); return 0;
+            }
+        }
+        break;
+    case WM_SIZE:
+        InvalidateRect(m_window, nullptr, FALSE);
+        return 0;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(m_window, &paint);
+        RECT bounds{};
+        GetClientRect(m_window, &bounds);
+
+        HDC buffer = CreateCompatibleDC(dc);
+        HBITMAP bitmap = CreateCompatibleBitmap(dc, bounds.right, bounds.bottom);
+        if (buffer && bitmap)
+        {
+            const auto previous = SelectObject(buffer, bitmap);
+            Draw(buffer, bounds);
+            BitBlt(dc, 0, 0, bounds.right, bounds.bottom, buffer, 0, 0, SRCCOPY);
+            SelectObject(buffer, previous);
+        }
+        else Draw(dc, bounds);
+        if (bitmap) DeleteObject(bitmap);
+        if (buffer) DeleteDC(buffer);
+        EndPaint(m_window, &paint);
+        return 0;
+    }
+    }
+    return DefWindowProcW(m_window, message, wParam, lParam);
+}
+
+void SceneMapWindow::SetStage(int index)
+{
+    if (index < 0 || index >= static_cast<int>(StageNames.size()) || m_sequence->ForestOnly()) return;
+
+    constexpr float PreviewSeconds[]{8.0f, 7.5f, 8.0f, 8.0f, 8.0f};
+    const float sceneStart = index * CinematicSequence::SceneDuration;
+    const float target = sceneStart + PreviewSeconds[index];
+    m_sequence->SeekBy(target - m_sequence->CurrentFrame().elapsed);
+    if (m_sequence->CurrentFrame().playing) m_sequence->TogglePause();
+    m_objects = m_renderer->MapObjects(m_sequence->CurrentFrame());
+    m_selected.reset();
+    Refit();
+    SendMessageW(m_owner, StageChangedMessage, 0, 0);
+}
+
+void SceneMapWindow::Refit()
+{
+    const auto stage = m_sequence->CurrentFrame().stage;
+    const auto camera = m_sequence->CurrentFrame().camera.position;
+    const float minimumSize = stage == CinematicStage::Ice ? 24.0f : 45.0f;
+
+    float minX = camera[0], maxX = camera[0], minZ = camera[2], maxZ = camera[2];
+    for (const auto& object : m_objects)
+    {
+        minX = std::min(minX, object.position.x);
+        maxX = std::max(maxX, object.position.x);
+        minZ = std::min(minZ, object.position.z);
+        maxZ = std::max(maxZ, object.position.z);
+    }
+    m_centerX = (maxX + minX) * 0.5f;
+    m_centerZ = (maxZ + minZ) * 0.5f;
+    m_mapWidth = std::max(minimumSize, (maxX - minX) * 1.18f);
+    m_mapDepth = std::max(minimumSize, (maxZ - minZ) * 1.18f);
+}
+
+void SceneMapWindow::Draw(HDC dc, const RECT& client) const
+{
+    SetDCBrushColor(dc, Background);
+    FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    const int state = SaveDC(dc);
+    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, Text);
+    const auto label = [&](int x, int y, std::wstring_view text)
+    {
+        TextOutW(dc, x, y, text.data(), static_cast<int>(text.size()));
+    };
+    label(18, 59, L"\u30c9\u30e9\u30c3\u30b0 XZ  |  \u30db\u30a4\u30fc\u30eb \u62e1\u5927\u30fb\u7e2e\u5c0f  |  PgUp / PgDn Y  |  Ctrl+S \u4fdd\u5b58");
+    const RECT rect = MapRect(client);
+    const float scale = MapScale(rect, m_mapWidth, m_mapDepth);
+    const float cx = (rect.left + rect.right) * 0.5f;
+    const float cy = (rect.top + rect.bottom) * 0.5f;
+    const auto screen = [&](float x, float z)
+    {
+
+        const float pixelX = cx + (x - m_centerX) * scale;
+        const float pixelY = cy - (z - m_centerZ) * scale;
+        return POINT{std::lround(pixelX), std::lround(pixelY)};
+    };
+    IntersectClipRect(dc, rect.left, rect.top, rect.right, rect.bottom);
+    SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCPenColor(dc, Grid);
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
+    const float gridStep = scale >= 7.0f ? 5.0f : scale >= 2.0f ? 10.0f : 50.0f;
+    const int pixels = std::max(12, static_cast<int>(std::lround(gridStep * scale)));
+
+    const auto origin = screen(0, 0);
+    const int firstGridX = rect.left + ((origin.x - rect.left) % pixels + pixels) % pixels;
+    const int firstGridY = rect.top + ((origin.y - rect.top) % pixels + pixels) % pixels;
+    for (int x = firstGridX; x < rect.right; x += pixels)
+    {
+        MoveToEx(dc, x, rect.top, nullptr);
+        LineTo(dc, x, rect.bottom);
+    }
+    for (int y = firstGridY; y < rect.bottom; y += pixels)
+    {
+        MoveToEx(dc, rect.left, y, nullptr);
+        LineTo(dc, rect.right, y);
+    }
+    const auto frame = m_sequence->CurrentFrame();
+
+    using CameraAtTime = CameraState (*)(float);
+    constexpr std::array<CameraAtTime, 5> paths{
+        [](float time) { return EvaluateIceCamera(time); },
+        EvaluateForestCamera, EvaluateCloudCamera, EvaluateStormCamera, EvaluateAfterStormCamera};
+    const auto pathIndex = static_cast<int>(frame.stage) - static_cast<int>(CinematicStage::Ice);
+    if (pathIndex >= 0 && pathIndex < static_cast<int>(paths.size()))
+    {
+        SetDCPenColor(dc, RGB(116, 127, 155));
+        for (int sample = 0; sample <= 90; ++sample)
+        {
+            const auto camera = paths[pathIndex](sample * 0.2f);
+            const auto point = screen(camera.position[0], camera.position[2]);
+            if (sample == 0) MoveToEx(dc, point.x, point.y, nullptr);
+            else LineTo(dc, point.x, point.y);
+        }
+    }
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    for (std::size_t index = 0; index < m_objects.size(); ++index)
+    {
+        const auto& object = m_objects[index];
+        const auto point = screen(object.position.x, object.position.z);
+        const int radius = m_selected == index ? 7 : 4;
+        SetDCBrushColor(dc, m_selected == index ? Selected : Marker);
+        Ellipse(dc, point.x - radius, point.y - radius, point.x + radius + 1, point.y + radius + 1);
+    }
+    const auto camera = frame.camera.position;
+    const auto cameraPoint = screen(camera[0], camera[2]);
+    SetTextColor(dc, Text);
+    label(cameraPoint.x + 6, cameraPoint.y - 6, L"\u30ab\u30e1\u30e9");
+    label(rect.left + 8, rect.top + 8, L"+Z \u2191   +X \u2192");
+    RestoreDC(dc, state);
+
+    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, Text);
+    std::wostringstream status;
+    status << m_objects.size() << L" \u500b";
+    if (m_selected)
+    {
+        const auto& model = m_objects[*m_selected];
+        status << L"  |  " << model.name << L" #" << model.id << std::fixed << std::setprecision(2)
+            << L"   X " << model.position.x << L"   Y " << model.position.y << L"   Z " << model.position.z;
+    }
+    if (m_dirty) status << L"   |   \u672a\u4fdd\u5b58";
+    label(18, client.bottom - 40, status.str());
+}
+
+void SceneMapWindow::Select(POINT mouse)
+{
+    RECT client{};
+    GetClientRect(m_window, &client);
+    const RECT rect = MapRect(client);
+    if (!PtInRect(&rect, mouse)) return;
+    m_selected.reset();
+    const float scale = MapScale(rect, m_mapWidth, m_mapDepth);
+    const float x = m_centerX + (mouse.x - (rect.left + rect.right) * 0.5f) / scale;
+    const float z = m_centerZ - (mouse.y - (rect.top + rect.bottom) * 0.5f) / scale;
+
+    constexpr float hitRadiusPixels = 12.0f;
+    float nearest = hitRadiusPixels * hitRadiusPixels / (scale * scale);
+    for (std::size_t index = 0; index < m_objects.size(); ++index)
+    {
+        const auto& position = m_objects[index].position;
+        const float dx = x - position.x, dz = z - position.z;
+        const float distance = dx * dx + dz * dz;
+        if (distance > nearest) continue;
+        nearest = distance;
+        m_selected = index;
+    }
+    if (m_selected)
+    {
+        m_dragStart = mouse;
+        m_dragInitialOffset = m_layout->Offset(m_sequence->CurrentFrame().stage, m_objects[*m_selected].id);
+        m_dragging = true;
+        SetCapture(m_window);
+    }
+    InvalidateRect(m_window, nullptr, FALSE);
+}
+
+void SceneMapWindow::Drag(POINT mouse)
+{
+    RECT bounds{};
+    GetClientRect(m_window, &bounds);
+    const float scale = MapScale(MapRect(bounds), m_mapWidth, m_mapDepth);
+    const auto stage = m_sequence->CurrentFrame().stage;
+
+    const float dragXMetres = (mouse.x - m_dragStart.x) / scale;
+    const float dragZMetres = (mouse.y - m_dragStart.y) / scale;
+    const float requestedX = m_dragInitialOffset.x + dragXMetres;
+    const float requestedZ = m_dragInitialOffset.z - dragZMetres;
+    const auto current = m_layout->Offset(stage, m_objects[*m_selected].id);
+    Nudge(requestedX - current.x, 0.0f, requestedZ - current.z);
+}
+
+void SceneMapWindow::Nudge(float dx, float dy, float dz)
+{
+    auto& model = m_objects[*m_selected];
+    const auto stage = m_sequence->CurrentFrame().stage;
+    const auto old = m_layout->Offset(stage, model.id);
+
+    const bool editAtmosphericScene = stage >= CinematicStage::Cloud;
+    const float horizontal = editAtmosphericScene ? 160.0f : 120.0f;
+    const float vertical = editAtmosphericScene ? 35.0f : 25.0f;
+    const DirectX::XMFLOAT3 next{
+        std::clamp(old.x + dx, -horizontal, horizontal),
+        std::clamp(old.y + dy, -vertical, vertical),
+        std::clamp(old.z + dz, -horizontal, horizontal)};
+    if (!m_layout->SetOffset(stage, model.id, next)) return;
+
+    model.position.x += next.x - old.x;
+    model.position.y += next.y - old.y;
+    model.position.z += next.z - old.z;
+    m_dirty = true;
+    InvalidateRect(m_window, nullptr, FALSE);
+}
+
+void SceneMapWindow::Save()
+{
+    try
+    {
+
+        m_layout->Save(SceneLayout::StoragePath());
+        m_dirty = false;
+    }
+    catch (const std::exception& error)
+    {
+        MessageBoxA(m_window, error.what(), "Could not save the scene layout", MB_OK | MB_ICONERROR);
+    }
+    InvalidateRect(m_window, nullptr, FALSE);
+}
+
+void SceneMapWindow::VerifyEdits(const std::filesystem::path& evidence)
+{
+
+    if (!IsOpen() || m_sequence->CurrentFrame().playing)
+        throw std::runtime_error("The map failed to pause playback.");
+    std::filesystem::create_directories(evidence);
+    for (int index = 0; index < static_cast<int>(StageNames.size()); ++index)
+    {
+        SendMessageW(m_scenes, CB_SETCURSEL, index, 0);
+        SendMessageW(m_window, WM_COMMAND, MAKEWPARAM(StageControl, CBN_SELCHANGE), reinterpret_cast<LPARAM>(m_scenes));
+        const auto frame = m_sequence->CurrentFrame();
+        if (frame.playing || frame.stage != static_cast<CinematicStage>(static_cast<int>(CinematicStage::Ice) + index) ||
+            m_objects.empty())
+            throw std::runtime_error("The map did not load the selected scene and its handles.");
+
+        RECT client{};
+        GetClientRect(m_window, &client);
+        const auto rect = MapRect(client);
+        const float scale = MapScale(rect, m_mapWidth, m_mapDepth);
+        const auto start = m_objects.front().position;
+        const auto x = std::lround((rect.left + rect.right) * 0.5f + (start.x - m_centerX) * scale);
+        const auto y = std::lround((rect.top + rect.bottom) * 0.5f - (start.z - m_centerZ) * scale);
+        SendMessageW(m_window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        if (!m_selected) throw std::runtime_error("The map did not select a model.");
+        const auto id = m_objects[*m_selected].id;
+        SendMessageW(m_window, WM_LBUTTONUP, 0, MAKELPARAM(x + 32, y + 12));
+        SendMessageW(m_window, WM_KEYDOWN, VK_PRIOR, 0);
+
+        const auto offset = m_layout->Offset(frame.stage, id);
+        if (offset.x <= 0 || offset.y <= 0 || offset.z >= 0)
+            throw std::runtime_error("Map input did not update all three placement coordinates.");
+        m_renderer->Render(frame);
+        m_renderer->ValidateGpu();
+    }
+    const auto layoutPath = evidence / L"SceneLayout.txt";
+    m_layout->Save(layoutPath);
+    SceneLayout restored;
+    if (!restored.Load(layoutPath)) throw std::runtime_error("Map placement could not be reopened.");
+    for (std::size_t index = 0; index < StageNames.size(); ++index)
+        if (!restored.HasOverrides(static_cast<CinematicStage>(static_cast<int>(CinematicStage::Ice) + index)))
+            throw std::runtime_error("A saved scene placement was missing.");
+}

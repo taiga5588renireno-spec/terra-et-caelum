@@ -1,0 +1,204 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="cpp">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp</Extensions>
+    </Filter>
+    <Filter Include="h">
+      <UniqueIdentifier>{93995380-89BD-4B04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h</Extensions>
+    </Filter>
+    <Filter Include="shaders">
+      <UniqueIdentifier>{3A0BB78E-E32A-4C60-AC87-D227B4B5D05D}</UniqueIdentifier>
+      <Extensions>hlsl</Extensions>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\Engine\cpp\AssetTexture.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\Atmosphere.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\AudioSystem.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\AudioTrack.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\CinematicScene.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\CinematicSequence.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\DiagnosticReport.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\FreeCamera.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\GpuCapture.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\GpuParticles.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\GpuProfiler.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\Main.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\PostProcess.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\ProductionAssets.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\Renderer.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\RendererAssets.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\SceneLayout.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\SceneMapWindow.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\SceneSelfTests.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\VolumetricCloud.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\WaterRenderer.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Engine\cpp\RendererPasses.cpp"><Filter>cpp</Filter></ClCompile>
+    <ClCompile Include="..\Engine\cpp\RendererDevice.cpp"><Filter>cpp</Filter></ClCompile>
+    <ClCompile Include="..\Engine\cpp\RendererCapture.cpp"><Filter>cpp</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\Engine\h\AssetTexture.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\Atmosphere.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\AtmosphericWeather.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\AudioSystem.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\AudioTrack.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\Camera.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\CinematicMenu.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\CinematicScene.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\CinematicSequence.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\DiagnosticReport.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\ForestCameraData.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\ForestLayoutData.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\FreeCamera.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\GpuCapture.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\GpuParticles.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\GpuProfiler.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\IcePerformanceData.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\LightningEvents.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\PostProcess.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\ProductionAssets.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\QualitySettings.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\Renderer.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\RiverFlowData.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\SceneLayout.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\SceneMapWindow.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\SceneSelfTests.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\SceneVisibility.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\Timeline.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\TreeVertexPacking.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\VolumetricCloud.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\WaterMaterialData.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Engine\h\WaterRenderer.h">
+      <Filter>h</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\Engine\shaders\Atmosphere.hlsl">
+      <Filter>shaders</Filter>
+    </Content>
+    <Content Include="..\Engine\shaders\Particle.hlsl">
+      <Filter>shaders</Filter>
+    </Content>
+    <Content Include="..\Engine\shaders\PostProcess.hlsl">
+      <Filter>shaders</Filter>
+    </Content>
+    <Content Include="..\Engine\shaders\TexturedMesh.hlsl">
+      <Filter>shaders</Filter>
+    </Content>
+    <Content Include="..\Engine\shaders\VolumetricCloud.hlsl">
+      <Filter>shaders</Filter>
+    </Content>
+    <Content Include="..\Engine\shaders\Water.hlsl">
+      <Filter>shaders</Filter>
+    </Content>
+  </ItemGroup>
+<ItemGroup><ClInclude Include="..\Engine\cpp\RendererFrameContext.h"><Filter>h</Filter></ClInclude><ClInclude Include="..\Engine\cpp\RendererResources.h"><Filter>h</Filter></ClInclude></ItemGroup>
+</Project>

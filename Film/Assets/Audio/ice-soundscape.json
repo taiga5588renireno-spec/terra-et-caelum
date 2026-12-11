@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "status": "pass",
+  "title": "Quiet ICE foley",
+  "sample_rate": 44100,
+  "seconds": 20.0,
+  "channels": 2,
+  "bits": 16,
+  "background_music": "paused; no music in this PCM",
+  "config_canonical_json_sha256": "ffd407ea4a31c982001f9997b95ed357079cc38b9a45fdd68c963117d7c19766",
+  "motion_canonical_json_sha256": "6dd42252bd77c36ca6ef60defc6bdccebddd09b7ca638c8be479756e34506875",
+  "sources": [
+    {
+      "file": "Art/Audio/Sources/splodge123-249833-skate-fx-hq.mp3",
+      "creator": "splodge123",
+      "title": "skate fx.mp3",
+      "page": "https://freesound.org/people/splodge123/sounds/249833/",
+      "download": "https://cdn.freesound.org/previews/249/249833_2490377-hq.mp3",
+      "license": "CC0-1.0",
+      "acquisition": "Public high-quality MP3 preview, not the login-only original file.",
+      "sha256": "c067fe9301a646ad4fdb3299051d33de553bf880d840dc761d72d23645c75522",
+      "seconds": 52.72922902494331
+    },
+    {
+      "file": "Art/Audio/Sources/Rehanjo-593623-skates-on-ice-hq.mp3",
+      "creator": "Rehanjo",
+      "title": "Skates on Ice.wav",
+      "page": "https://freesound.org/people/Rehanjo/sounds/593623/",
+      "download": "https://cdn.freesound.org/previews/593/593623_12589944-hq.mp3",
+      "license": "CC0-1.0",
+      "acquisition": "Public high-quality MP3 preview, not a lossless WAV original.",
+      "sha256": "0cfd67db2adb3ea91dcaf75778a30895c5008b1ed76a1e045505885e7112ab6b",
+      "seconds": 6.64390022675737
+    }
+  ],
+  "events": [
+    {
+      "name": "takeoff",
+      "time_anchor": "takeoff_seconds",
+      "offset_seconds": -0.085,
+      "source": "blade",
+      "source_start_seconds": 3.55,
+      "seconds": 0.085,
+      "peak": 0.18,
+      "attack_seconds": 0.004,
+      "release_seconds": 0.012,
+      "onset_seconds": 11.815,
+      "onset_sample": 521042
+    },
+    {
+      "name": "landing",
+      "time_anchor": "landing_seconds",
+      "offset_seconds": 0,
+      "source": "rink",
+      "source_start_seconds": 41.757,
+      "seconds": 0.72,
+      "peak": 0.5,
+      "attack_seconds": 0.002,
+      "release_seconds": 0.12,
+      "onset_seconds": 12.65,
+      "onset_sample": 557865
+    },
+    {
+      "name": "free_blade_return",
+      "time_anchor": "both_blades_seconds",
+      "offset_seconds": 0,
+      "source": "blade",
+      "source_start_seconds": 0.25,
+      "seconds": 0.12,
+      "peak": 0.048,
+      "attack_seconds": 0.006,
+      "release_seconds": 0.055,
+      "onset_seconds": 14.1,
+      "onset_sample": 621810
+    }
+  ],
+  "peak": 0.49682279234403326,
+  "rms": 0.02448081936316383,
+  "clipped_samples": 0,
+  "airborne_interval_seconds": [
+    11.9,
+    12.65
+  ],
+  "airborne_new_contact_peak": 0.0,
+  "airborne_reflection_rms": 0.0015706516968355196,
+  "landing_to_ordinary_peak_ratio": 3.419516519736746,
+  "stem_rms": {
+    "glide_dry": 0.023645625258473052,
+    "takeoff_dry": 0.0030503360902779182,
+    "landing_dry": 0.0045411626668349974,
+    "free_blade_return_dry": 0.0009519259085640678,
+    "reflections": 0.0027951271667743106,
+    "room": 0.0013986266548899934,
+    "air": 0.00037192015612501236,
+    "mix": 0.02448081936316383
+  },
+  "stem_peak": {
+    "glide_dry": 0.15158963347518556,
+    "takeoff_dry": 0.18,
+    "landing_dry": 0.49999999999999994,
+    "free_blade_return_dry": 0.048,
+    "reflections": 0.03850175887820723,
+    "room": 0.018517437429338073,
+    "air": 0.00938254440879151,
+    "mix": 0.49682279234403326
+  },
+  "decoder": "imageio-ffmpeg 7.1-essentials_build-www.gyan.dev",
+  "limits": [
+    "Source MP3s already contain recorded rink acoustics; extra reflections are an artistic layer.",
+    "Signal and timing checks do not establish the final perceived timbre or loudness on a playback system.",
+    "Forest uses separately recorded river ambience; other scenes remain in progress."
+  ],
+  "sha256": "6dc9e0005cc974b68e6ddcdc1c032cf375b5721bee8a1c1709b87b04b744d1d5"
+}

@@ -1,0 +1,132 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{62B3C4C4-9233-4B78-9396-D5D3F2DDA5E3}</ProjectGuid>
+    <RootNamespace>FRAGMENTS</RootNamespace>
+    <ProjectName>地と空</ProjectName>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType><UseDebugLibraries>true</UseDebugLibraries><PlatformToolset>v143</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>v143</PlatformToolset><WholeProgramOptimization>true</WholeProgramOptimization><CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(VisualStudioVersion)' == '18.0'">
+    <PlatformToolset>v145</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>TERRA ET CAELUM</TargetName>
+    <OutDir>$(SolutionDir)build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(SolutionDir)build\obj\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(ProjectDir)build\LICHTUNG-terrain\</OutDir>
+    <TargetName>TERRA ET CAELUM</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><LanguageStandard>stdcpp20</LanguageStandard><PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions><RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+    <Link><SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><AdditionalDependencies>d3d12.lib;dxgi.lib;d3dcompiler.lib;windowscodecs.lib;ole32.lib;xaudio2.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <WarningLevel>Level4</WarningLevel><FunctionLevelLinking>true</FunctionLevelLinking><IntrinsicFunctions>true</IntrinsicFunctions><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><LanguageStandard>stdcpp20</LanguageStandard><PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions><RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link><SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><EnableCOMDATFolding>true</EnableCOMDATFolding><OptimizeReferences>true</OptimizeReferences><AdditionalDependencies>d3d12.lib;dxgi.lib;d3dcompiler.lib;windowscodecs.lib;ole32.lib;xaudio2.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+    <ItemGroup><ClCompile Include="..\Engine\cpp\RendererPasses.cpp" /><ClCompile Include="..\Engine\cpp\RendererDevice.cpp" /><ClCompile Include="..\Engine\cpp\RendererCapture.cpp" /></ItemGroup>
+  <ItemGroup><ClCompile Include="cpp\Main.cpp" /><ClCompile Include="..\Engine\cpp\Renderer.cpp" /><ClCompile Include="cpp\CinematicSequence.cpp" /><ClCompile Include="..\Engine\cpp\PostProcess.cpp" /><ClCompile Include="..\Engine\cpp\AudioSystem.cpp" /><ClCompile Include="cpp\CinematicScene.cpp" /><ClCompile Include="..\Engine\cpp\GpuParticles.cpp" /></ItemGroup>
+  <ItemGroup>
+	<ClInclude Include="..\Engine\h\Renderer.h" />
+	<ClInclude Include="h\CinematicSequence.h" />
+	<ClInclude Include="h\CinematicMenu.h" />
+	<ClInclude Include="..\Engine\h\Camera.h" />
+	<ClInclude Include="..\Engine\h\FreeCamera.h" />
+	<ClInclude Include="..\Engine\h\QualitySettings.h" />
+	<ClInclude Include="..\Engine\h\PostProcess.h" />
+	<ClInclude Include="..\Engine\h\Timeline.h" />
+	<ClInclude Include="..\Engine\h\AudioSystem.h" />
+	<ClInclude Include="..\Engine\h\AudioTrack.h" />
+	<ClInclude Include="h\CinematicScene.h" />
+	<ClInclude Include="h\IcePerformanceData.h" />
+	<ClInclude Include="h\ForestCameraData.h" />
+	<ClInclude Include="h\WaterMaterialData.h" />
+	<ClInclude Include="h\RiverFlowData.h" />
+	<ClInclude Include="h\ForestLayoutData.h" />
+	<ClInclude Include="..\Engine\h\GpuParticles.h" />
+	<ClInclude Include="..\Engine\h\AtmosphericWeather.h" />
+	<ClInclude Include="h\LightningEvents.h" />
+	<ClInclude Include="..\Engine\h\Atmosphere.h" />
+	<ClInclude Include="..\Engine\h\VolumetricCloud.h" />
+	<ClCompile Include="..\Engine\cpp\VolumetricCloud.cpp" />
+	<ClCompile Include="..\Engine\cpp\Atmosphere.cpp" />
+    <ClCompile Include="..\Engine\cpp\AudioTrack.cpp" />
+    <ClCompile Include="..\Engine\cpp\DiagnosticReport.cpp" />
+    <ClCompile Include="..\Engine\cpp\FreeCamera.cpp" />
+    <ClCompile Include="cpp\SceneSelfTests.cpp" />
+    <ClCompile Include="cpp\SceneLayout.cpp" />
+    <ClCompile Include="cpp\SceneMapWindow.cpp" />
+    <ClInclude Include="..\Engine\h\DiagnosticReport.h" />
+    <ClInclude Include="h\SceneSelfTests.h" />
+    <ClInclude Include="h\SceneLayout.h" />
+    <ClInclude Include="h\SceneMapWindow.h" />
+    <Content Include="..\Engine\shaders\TexturedMesh.hlsl" />
+    <Content Include="..\Engine\shaders\PostProcess.hlsl" />
+    <Content Include="..\Engine\shaders\Particle.hlsl" />
+    <Content Include="..\Engine\shaders\Atmosphere.hlsl" />
+    <Content Include="..\Engine\shaders\VolumetricCloud.hlsl" />
+    <Content Include="..\Engine\shaders\Water.hlsl" />
+  </ItemGroup>
+  <Target Name="CopyTexturedMeshShader" AfterTargets="Build">
+    <Copy SourceFiles="$(ProjectDir)..\Engine\shaders\TexturedMesh.hlsl" DestinationFolder="$(OutDir)shaders" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ProjectDir)..\Engine\shaders\PostProcess.hlsl" DestinationFolder="$(OutDir)shaders" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ProjectDir)..\Engine\shaders\Particle.hlsl" DestinationFolder="$(OutDir)shaders" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ProjectDir)..\Engine\shaders\Atmosphere.hlsl" DestinationFolder="$(OutDir)shaders" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ProjectDir)..\Engine\shaders\VolumetricCloud.hlsl" DestinationFolder="$(OutDir)shaders" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ProjectDir)..\Engine\shaders\Water.hlsl" DestinationFolder="$(OutDir)shaders" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup><AudioAsset Include="Assets\Audio\*.wav;Assets\Audio\*.json" /></ItemGroup>
+  <Target Name="CopyAudioAssets" AfterTargets="Build">
+    <Copy SourceFiles="@(AudioAsset)" DestinationFolder="$(OutDir)Assets\Audio" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup><UiAsset Include="Assets\UI\cinematic-menus.png;Assets\UI\cinematic-title.png" /></ItemGroup>
+  <Target Name="CopyCinematicMenu" AfterTargets="Build">
+    <Copy SourceFiles="@(UiAsset)" DestinationFolder="$(OutDir)Assets\UI" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemDefinitionGroup>
+    <ClCompile><AdditionalIncludeDirectories>$(ProjectDir)h;$(ProjectDir)..\Engine\h;$(ProjectDir)..\Engine\ThirdParty\WinPixEventRuntime\Include\WinPixEventRuntime;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><PreprocessorDefinitions>USE_PIX;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+    <Link><AdditionalLibraryDirectories>$(ProjectDir)..\Engine\ThirdParty\WinPixEventRuntime\bin\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>WinPixEventRuntime.lib;Avrt.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\Engine\cpp\GpuCapture.cpp" /><ClCompile Include="..\Engine\cpp\ProductionAssets.cpp" /><ClCompile Include="..\Engine\cpp\AssetTexture.cpp" /><ClCompile Include="..\Engine\cpp\RendererAssets.cpp" /><ClCompile Include="..\Engine\cpp\WaterRenderer.cpp" />
+    <ClInclude Include="..\Engine\h\GpuCapture.h" /><ClInclude Include="..\Engine\h\ProductionAssets.h" /><ClInclude Include="..\Engine\h\AssetTexture.h" />
+    <ClInclude Include="..\Engine\h\WaterRenderer.h" />
+    <ClInclude Include="..\Engine\h\GpuProfiler.h" />
+    <ClInclude Include="..\Engine\h\RenderFrameCount.h" />
+    <ClInclude Include="..\Engine\h\TreeVertexPacking.h" />
+    <ClInclude Include="..\Engine\h\SceneVisibility.h" />
+    <ClCompile Include="..\Engine\cpp\GpuProfiler.cpp" />
+  </ItemGroup>
+  <Target Name="CopyPixRuntime" AfterTargets="Build">
+    <Copy SourceFiles="$(ProjectDir)..\Engine\ThirdParty\WinPixEventRuntime\bin\x64\WinPixEventRuntime.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup><ProductionAsset Include="Assets\Production\*" /></ItemGroup>
+  <Target Name="CopyProductionAssets" AfterTargets="Build">
+    <Copy SourceFiles="@(ProductionAsset)" DestinationFolder="$(OutDir)Assets\Production" SkipUnchangedFiles="true" />
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="PlaybackShaders.targets" />
+  <Import Project="EditorCaches.targets" />
+<ItemGroup><ClInclude Include="..\Engine\cpp\RendererFrameContext.h"></ClInclude><ClInclude Include="..\Engine\cpp\RendererResources.h"></ClInclude></ItemGroup>
+</Project>

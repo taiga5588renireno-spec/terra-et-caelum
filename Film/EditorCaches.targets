@@ -1,0 +1,92 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <UsingTask TaskName="RemoveGeneratedEditorFiles" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <WorkspaceDirectory ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.Diagnostics" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var workspace = Path.GetFullPath(WorkspaceDirectory);
+        if ((File.GetAttributes(workspace) & FileAttributes.ReparsePoint) != 0) return true;
+        var prefix = workspace.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var cachePaths = new[] { ".vs", @"地と空\.vs", @"tools\__pycache__" };
+        bool ideClosed = Process.GetProcessesByName("devenv").Length == 0;
+        int removed = 0;
+        int unavailable = 0;
+        long freedBytes = 0;
+
+        foreach (var cachePath in cachePaths)
+        {
+            // 対象の親を一段ずつ確認し、ジャンクションを通った先は走査しない。
+            var cacheRoot = workspace;
+            foreach (var part in cachePath.Split(Path.DirectorySeparatorChar))
+            {
+                cacheRoot = Path.Combine(cacheRoot, part);
+                if (!Directory.Exists(cacheRoot) || (File.GetAttributes(cacheRoot) & FileAttributes.ReparsePoint) != 0)
+                {
+                    cacheRoot = null;
+                    break;
+                }
+            }
+            if (cacheRoot == null) continue;
+
+            bool editorDirectory = cachePath.EndsWith(".vs", StringComparison.OrdinalIgnoreCase);
+            var directories = new Stack<string>();
+            directories.Push(cacheRoot);
+            while (directories.Count > 0)
+            {
+                string[] entries;
+                try { entries = Directory.GetFileSystemEntries(directories.Pop()); }
+                catch (IOException) { unavailable++; continue; }
+                catch (UnauthorizedAccessException) { unavailable++; continue; }
+
+                foreach (var entry in entries)
+                {
+                    var absolute = Path.GetFullPath(entry);
+                    if (!absolute.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        var attrs = File.GetAttributes(absolute);
+                        if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
+                        if ((attrs & FileAttributes.Directory) != 0)
+                        {
+                            directories.Push(absolute);
+                            continue;
+                        }
+
+                        var extension = Path.GetExtension(absolute).ToLowerInvariant();
+                        var name = Path.GetFileName(absolute);
+                        // Visual Studio が使っている間は参照データベースを保持する。
+                        bool browseDatabase = ideClosed && (name == "Browse.VC.db" || name == "Solution.VC.db");
+                        bool generated = editorDirectory
+                            ? extension == ".ipch" || browseDatabase
+                            : extension == ".pyc" || extension == ".nbi" || extension == ".nbc";
+                        if (!generated) continue;
+
+                        long length = new FileInfo(absolute).Length;
+                        File.Delete(absolute);
+                        freedBytes += length;
+                        removed++;
+                    }
+                    catch (IOException) { unavailable++; }
+                    catch (UnauthorizedAccessException) { unavailable++; }
+                }
+            }
+        }
+
+        if (removed > 0 || unavailable > 0)
+            Log.LogMessage(Microsoft.Build.Framework.MessageImportance.High,
+                "Editor caches removed {0} files ({1:F2} MB). Unavailable entries {2}.",
+                removed, freedBytes / 1000000.0, unavailable);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="ClearGeneratedEditorCaches" AfterTargets="Build"
+          Condition="Exists('$(MSBuildProjectDirectory)\..\.vs') Or Exists('$(MSBuildProjectDirectory)\.vs') Or Exists('$(MSBuildProjectDirectory)\..\tools\__pycache__')">
+    <RemoveGeneratedEditorFiles WorkspaceDirectory="$(MSBuildProjectDirectory)\.." ContinueOnError="WarnAndContinue" />
+  </Target>
+</Project>

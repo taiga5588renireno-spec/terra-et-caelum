@@ -1,0 +1,830 @@
+﻿#include "../h/PlaybackShader.h"
+#include "Renderer.h"
+#include "RiverFlowData.h"
+#include "PostProcess.h"
+#include "GpuParticles.h"
+#include "Atmosphere.h"
+#include "VolumetricCloud.h"
+#include "GpuCapture.h"
+#include "WaterRenderer.h"
+#include "TreeVertexPacking.h"
+#include "SceneVisibility.h"
+#include "WaterMaterialData.h"
+#include "AtmosphericWeather.h"
+#include "CinematicMenu.h"
+#include "LightningEvents.h"
+
+#include <DirectXMath.h>
+#include <dxgi1_6.h>
+#include <d3dcompiler.h>
+#include <d3d12sdklayers.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <chrono>
+#include <sstream>
+#include <utility>
+
+using Microsoft::WRL::ComPtr;
+using namespace DirectX;
+
+#include "RendererResources.h"
+using namespace RendererDetail;
+
+#include "RendererFrameContext.h"
+
+
+Renderer::DrawBindings Renderer::BindScenePipelineState()
+{
+
+	DrawBindings bindings{};
+	m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
+	bindings.frameAddress = m_frameConstants[m_frameIndex]->GetGPUVirtualAddress();
+	bindings.firstTable = m_srvHeap->GetGPUDescriptorHandleForHeapStart();
+	bindings.srvStride = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	m_commandList->SetGraphicsRootConstantBufferView(0, bindings.frameAddress);
+	ID3D12DescriptorHeap* heaps[]{m_srvHeap.Get()};
+	m_commandList->SetDescriptorHeaps(1, heaps);
+	m_commandList->SetGraphicsRootDescriptorTable(1, bindings.firstTable);
+	m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	auto& vertexView = bindings.vertexView;
+	vertexView.BufferLocation = m_vertexBuffer->GetGPUVirtualAddress();
+	vertexView.SizeInBytes = m_vertexCount * sizeof(SceneVertex);
+	vertexView.StrideInBytes = sizeof(SceneVertex);
+	m_commandList->IASetVertexBuffers(0, 1, &vertexView);
+	auto& indexView = bindings.indexView;
+	indexView.BufferLocation = m_indexBuffer->GetGPUVirtualAddress();
+	indexView.SizeInBytes = m_indexCount * sizeof(std::uint32_t);
+	indexView.Format = DXGI_FORMAT_R32_UINT;
+	m_commandList->IASetIndexBuffer(&indexView);
+	return bindings;
+}
+
+
+bool Renderer::DrawBoundsReachReceiver(const SceneBounds& bounds, FXMMATRIX world,
+	const RenderContext& context, ScenePass pass, UINT shadowPass) const
+{
+	if (pass == ScenePass::Reflection && !m_reflectionAperture.empty())
+		return SceneVisibility::IntersectsWorldPlanes(bounds.minimum, bounds.maximum, world, m_reflectionAperture, 0.0f);
+	if (pass != ScenePass::Shadow || shadowPass >= CascadeCount || !context.cullShadowReceivers) return true;
+	const float margin = context.receiverMargins[shadowPass];
+	return SceneVisibility::IntersectsDirectionalReceiverVolume(
+		bounds.minimum, bounds.maximum, world, context.mainReceiverVolumes[shadowPass], margin) ||
+		(context.renderReflection && SceneVisibility::IntersectsDirectionalReceiverVolume(
+			bounds.minimum, bounds.maximum, world, context.reflectedReceiverVolumes[shadowPass], margin));
+}
+
+
+void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderContext& context,
+	const PreparedScene& prepared, ScenePass pass, UINT shadowPass, RenderDrawStats& statistics)
+{
+	const bool geometryPass = pass != ScenePass::Shadow;
+	const bool reflectionPass = pass == ScenePass::Reflection;
+	auto& visibleDraws = m_visibleDraws;
+
+	visibleDraws.clear();
+	for (const auto& object : prepared.activeScene->objects)
+	{
+
+		if(object.mesh==PrimitiveMesh::Imported&&m_productionModels[object.assetMesh].mesh.name=="forest_water")continue;
+		if (!geometryPass && !object.castsShadow) continue;
+
+		if(!geometryPass&&shadowPass>0&&shadowPass<3&&m_quality==QualityPreset::Preview&&
+			object.mesh==PrimitiveMesh::Imported&&m_treeLodEnabled&&m_treeShadowLodEnabled&&
+			m_productionModels[object.assetMesh].mesh.name.starts_with("forest_foliage_"))continue;
+		if (reflectionPass && !object.appearsInReflection) continue;
+		const bool trailObject = object.mesh == PrimitiveMesh::IceTrail;
+		const bool importedObject = object.mesh == PrimitiveMesh::Imported;
+
+		UINT modelIndex = importedObject && context.forestScene && !m_movedForestRanges.contains(object.stableId)
+			? SelectTreeModel(object, geometryPass, shadowPass, reflectionPass, context.freeCamera) : object.assetMesh;
+		bool impostor=importedObject&&m_productionModels.at(modelIndex).mesh.name.starts_with("fir_tree_impostor_");
+		if(impostor&&geometryPass) {
+			const auto& bounds=m_productionModels[modelIndex].mesh.bounds;
+			const auto center=XMVectorSet((bounds.minimum.x+bounds.maximum.x)*.5f,
+				(bounds.minimum.y+bounds.maximum.y)*.5f,(bounds.minimum.z+bounds.maximum.z)*.5f,0);
+			const auto camera=XMLoadFloat4(reflectionPass?&context.reflectionConstants->cameraPosition:&context.constants->cameraPosition);
+			const auto local=XMVector3TransformCoord(camera,XMMatrixInverse(nullptr,XMLoadFloat4x4(&object.world)));
+
+			if(XMVectorGetX(XMVector3Length(local-center))<(bounds.maximum.x-bounds.minimum.x)*.625f) {
+				const auto reduced=m_forestReducedModels.find(object.assetMesh);
+				modelIndex=m_quality==QualityPreset::Preview&&reduced!=m_forestReducedModels.end()?reduced->second:object.assetMesh;
+				impostor=false;
+			}
+		}
+
+		if(impostor&&object.assetRange!=0)continue;
+		const UINT rangeIndex=impostor?0:object.assetRange;
+		float nearestDepth = 0.f;
+		bool cutout = false;
+		if(importedObject)
+		{
+			++statistics.tested;
+			const auto& model = m_productionModels.at(modelIndex);
+			const auto& range = model.mesh.ranges.at(rangeIndex);
+			const auto& bounds = range.bounds;
+			const XMMATRIX world = XMLoadFloat4x4(&object.world);
+			const XMMATRIX clip = world * passViewProjection;
+
+			if(m_sceneCullingEnabled && !SceneVisibility::IntersectsClipVolume(bounds.minimum, bounds.maximum, clip))
+			{
+				++statistics.culled;
+				continue;
+			}
+			if (!DrawBoundsReachReceiver(bounds, world, context, pass, shadowPass))
+			{
+				++statistics.culled;
+				continue;
+			}
+			if (context.forestScene && m_frontToBackEnabled)
+			{
+				nearestDepth = SceneVisibility::NearestDepth(bounds.minimum, bounds.maximum, clip);
+				cutout = m_productionMaterials.at(model.materials.at(range.material)).material.cutout;
+			}
+		}
+		if (trailObject && prepared.trail.indices.empty()) continue;
+		visibleDraws.push_back({&object, modelIndex, rangeIndex, nearestDepth, cutout,impostor});
+	}
+	if (context.forestScene && m_frontToBackEnabled)
+		std::stable_sort(visibleDraws.begin(), visibleDraws.end(), [](const VisibleDraw& a, const VisibleDraw& b)
+		{
+
+			if (a.cutout != b.cutout) return !a.cutout;
+			if(a.impostor!=b.impostor)return !a.impostor;
+			if (a.nearestDepth != b.nearestDepth) return a.nearestDepth < b.nearestDepth;
+			return a.object->stableId < b.object->stableId;
+		});
+}
+
+
+void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderContext& context,
+	const PreparedScene& prepared, DrawBindings& bindings, ScenePass pass, UINT shadowPass)
+{
+	using Clock = std::chrono::steady_clock;
+	using Milliseconds = std::chrono::duration<double, std::milli>;
+	const bool geometryPass = pass != ScenePass::Shadow;
+	const bool reflectionPass = pass == ScenePass::Reflection;
+	auto& statistics = !geometryPass ? m_sceneStats.shadow :
+		(reflectionPass ? m_sceneStats.reflection : m_sceneStats.main);
+	const auto visibilityBegin = m_profilerEnabled ? Clock::now() : Clock::time_point{};
+	PrepareVisibleDraws(passViewProjection, context, prepared, pass, shadowPass, statistics);
+	const auto recordingBegin = m_profilerEnabled ? Clock::now() : Clock::time_point{};
+	const auto& visibleDraws = m_visibleDraws;
+
+	ID3D12PipelineState* activePipeline = nullptr;
+	UINT activeTable = UINT_MAX;
+	PrimitiveMesh activeMesh = PrimitiveMesh::Count;
+	UINT activeModel = UINT_MAX;
+	for (const auto& visible : visibleDraws)
+	{
+		const auto& object = *visible.object;
+		const UINT modelIndex = visible.modelIndex;
+		const UINT rangeIndex = visible.rangeIndex;
+		const bool impostor = visible.impostor;
+		const bool trailObject = object.mesh == PrimitiveMesh::IceTrail;
+		const bool forestObject = object.mesh == PrimitiveMesh::ForestBatch;
+		const bool importedObject = object.mesh == PrimitiveMesh::Imported;
+		if (bindings.nextDrawSlot >= DrawSlotCount) throw std::runtime_error("Per-frame draw constant arena is full.");
+		const UINT offset = DrawArenaOffset + bindings.nextDrawSlot++ * DrawConstantStride;
+		auto* draw = reinterpret_cast<DrawConstants*>(static_cast<std::byte*>(m_mappedFrameConstants[m_frameIndex]) + offset);
+		const XMMATRIX world = XMLoadFloat4x4(&object.world);
+		const XMMATRIX currentTransform = world * passViewProjection;
+		XMStoreFloat4x4(&draw->world, XMMatrixTranspose(world));
+		XMStoreFloat4x4(&draw->worldViewProjection, XMMatrixTranspose(currentTransform));
+		if (geometryPass && !reflectionPass)
+		{
+
+			XMMATRIX previousWorld = world;
+			if (context.useHistory && !context.useProductionForest)
+			{
+				const auto previous = m_previousObjectWorlds.find(object.stableId);
+				if (previous != m_previousObjectWorlds.end())
+					previousWorld = XMLoadFloat4x4(&previous->second);
+			}
+			const XMMATRIX previousTransform = previousWorld * context.previousViewProjection;
+			XMStoreFloat4x4(&draw->previousWorldViewProjection, XMMatrixTranspose(previousTransform));
+		}
+
+		XMMATRIX inverseWorld = XMMatrixIdentity();
+		if (geometryPass || impostor)
+		{
+			inverseWorld = XMMatrixInverse(nullptr, world);
+			XMStoreFloat4x4(&draw->worldNormal, inverseWorld);
+		}
+		draw->baseColor = object.material.baseColor;
+		draw->material = object.material.pbr;
+		if (m_postDemo && object.stableId == 1) draw->material.w += 6.0f;
+		draw->surface = XMFLOAT4(static_cast<float>(object.material.surface), object.material.uvScale.x,
+			object.material.uvScale.y, object.material.useVertexMaterial ? 1.0f : 0.0f);
+		UINT tableIndex=reflectionPass?1:0;
+		bool staticOpaqueMesh = false;
+		const bool packedTree=importedObject&&m_productionModels.at(modelIndex).vertexStride==sizeof(PackedTreeVertex);
+		if(importedObject)
+		{
+			const auto& model=m_productionModels.at(modelIndex);
+			const auto& range=model.mesh.ranges.at(rangeIndex);
+			const bool riverTerrain=model.mesh.name=="forest_terrain"&&model.materials.size()>=3;
+			const UINT materialId=model.materials.at(riverTerrain?0:range.material);
+			const auto& material=m_productionMaterials[materialId].material;
+
+			staticOpaqueMesh = context.forestScene && m_treeLodEnabled && !material.cutout;
+			draw->baseColor = material.baseColor;
+			draw->baseColor.w = material.alphaCutoff;
+			draw->material=material.pbr;
+			const bool scannedIce = object.material.surface == SurfaceKind::ScannedIce;
+
+			const float importedSurface = material.cutout ? 8.0f : 7.0f;
+			const float surfaceCode = riverTerrain ? 10.0f : (scannedIce ? 9.0f : importedSurface);
+			draw->surface = {surfaceCode, 1, 1, 0};
+			if(impostor) {
+				const auto& lo=model.mesh.bounds.minimum; const auto& hi=model.mesh.bounds.maximum;
+				draw->impostorCenterRadius={(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f,(hi.x-lo.x)*.5f};
+				const auto localCenter=XMLoadFloat4(&draw->impostorCenterRadius);
+				const auto camera=XMLoadFloat4(reflectionPass?&context.reflectionConstants->cameraPosition:&context.constants->cameraPosition);
+				const auto toward=geometryPass?XMVector3TransformCoord(camera,inverseWorld)-localCenter:
+					XMVector3TransformNormal(-context.directional,inverseWorld);
+				XMStoreFloat4(&draw->impostorView,XMVector3Normalize(toward));
+				draw->impostorView.w=geometryPass?XMVectorGetX(XMVector3Length(toward)):0.f;
+				const auto n=XMLoadFloat4(&draw->impostorView);
+				auto right=XMVector3Cross(XMVectorSet(0,1,0,0),n);
+				if(XMVectorGetX(XMVector3LengthSq(right))<1e-10f)right=XMVectorSet(1,0,0,0);
+				right=XMVector3Normalize(right); const auto up=XMVector3Cross(n,right);
+				XMStoreFloat4(&draw->impostorRight,right);XMStoreFloat4(&draw->impostorUp,up);
+				const float pi=3.14159265359f;
+
+				const float azimuthTurns = std::atan2(draw->impostorView.x, draw->impostorView.z) / (2 * pi);
+				const float azimuthView = (azimuthTurns - std::floor(azimuthTurns)) * 8;
+				const float elevationRadians = std::asin(std::clamp(draw->impostorView.y, -1.0f, 1.0f));
+				const float elevationView = std::clamp(elevationRadians / (pi * .25f) + 2, 0.0f, 4.0f);
+				const float azimuthTile = std::floor(azimuthView);
+				const float elevationTile = std::min(std::floor(elevationView), 3.0f);
+				draw->impostorAtlas = {azimuthTile, elevationTile, azimuthView - azimuthTile, elevationView - elevationTile};
+				XMFLOAT4 crop{FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX};
+				const auto& source=m_productionModels.at(object.assetMesh).mesh.bounds;
+				for(UINT corner=0;corner<8;++corner) {
+					const auto p=XMVectorSet(corner&1?source.maximum.x:source.minimum.x,
+						corner&2?source.maximum.y:source.minimum.y,corner&4?source.maximum.z:source.minimum.z,0)-localCenter;
+					const float z=XMVectorGetX(XMVector3Dot(p,n));
+					const float scale=geometryPass?draw->impostorView.w/std::max(.1f,draw->impostorView.w-z):1.f;
+					const float x=XMVectorGetX(XMVector3Dot(p,right))*scale/draw->impostorCenterRadius.w;
+					const float y=XMVectorGetX(XMVector3Dot(p,up))*scale/draw->impostorCenterRadius.w;
+					crop={std::min(crop.x,x),std::min(crop.y,y),std::max(crop.z,x),std::max(crop.w,y)};
+				}
+
+				draw->impostorUvBounds={.5f+crop.x*.55f,.5f-crop.w*.55f,.5f+crop.z*.55f,.5f-crop.y*.55f};
+				draw->surface.x=11.f;
+			}
+			tableIndex=2+materialId*2+(reflectionPass?1:0);
+		}
+		else if(trailObject)
+		{
+			const bool scannedIce=prepared.iceModelIndex<m_productionModels.size();
+			draw->surface.y=scannedIce?1.f:0.f;  
+			if(scannedIce)
+			{
+				const auto& floor=m_productionModels[prepared.iceModelIndex];
+				const UINT materialId=floor.materials.at(floor.mesh.ranges[0].material);
+				tableIndex=2+materialId*2+(reflectionPass?1:0);
+			}
+		}
+		if (tableIndex != activeTable)
+		{
+			auto table = bindings.firstTable;
+			table.ptr += static_cast<UINT64>(tableIndex) * SceneSrvCount * bindings.srvStride;
+			m_commandList->SetGraphicsRootDescriptorTable(1, table);
+			activeTable = tableIndex;
+		}
+		ID3D12PipelineState* pipeline = nullptr;
+		if (impostor)
+			pipeline = geometryPass ? m_treeImpostorPipeline.Get() : m_treeImpostorShadowPipeline.Get();
+		else if (geometryPass && packedTree)
+			pipeline = staticOpaqueMesh ? m_treePackedStaticPipeline.Get() : m_treePackedPipeline.Get();
+		else if (geometryPass)
+			pipeline = staticOpaqueMesh ? m_treeStaticPipeline.Get() : m_pipelineState.Get();
+		else if (staticOpaqueMesh && m_treeShadowLodEnabled)
+			pipeline = m_treeOpaqueShadowPipeline.Get();
+		else
+			pipeline = packedTree ? m_treePackedShadowPipeline.Get() : m_shadowPipeline.Get();
+		if (pipeline != activePipeline)
+		{
+			m_commandList->SetPipelineState(pipeline);
+			activePipeline = pipeline;
+		}
+		const auto meshIndex = static_cast<std::size_t>(object.mesh);
+		if (meshIndex >= m_meshes.size()) throw std::runtime_error("Scene has an invalid primitive mesh.");
+		const auto& primitiveMesh = forestObject ? m_forestMeshes[meshIndex] : m_meshes[meshIndex];
+		const auto& mesh = importedObject
+			? m_productionModels.at(modelIndex).mesh.ranges.at(rangeIndex).geometry
+			: primitiveMesh;
+		const auto bufferMesh = importedObject || trailObject || forestObject ? object.mesh : PrimitiveMesh::Box;
+		if (bufferMesh != activeMesh || (importedObject && modelIndex != activeModel))
+		{
+			auto geometryVertices = bindings.vertexView;
+			auto geometryIndices = bindings.indexView;
+			if (importedObject)
+			{
+				const auto& model = m_productionModels.at(modelIndex);
+				geometryVertices = {model.vertices->GetGPUVirtualAddress(),
+					static_cast<UINT>(model.vertices->GetDesc().Width), model.vertexStride};
+				geometryIndices.BufferLocation = model.indices->GetGPUVirtualAddress();
+				geometryIndices.SizeInBytes = static_cast<UINT>(model.indices->GetDesc().Width);
+				geometryIndices.Format = model.indexFormat;
+			}
+			else if (trailObject)
+			{
+				geometryVertices.BufferLocation = m_trailBuffers[m_frameIndex]->GetGPUVirtualAddress();
+				geometryVertices.SizeInBytes = static_cast<UINT>(prepared.trail.vertices.size() * sizeof(SceneVertex));
+				geometryIndices.BufferLocation = geometryVertices.BufferLocation + TrailVertexBytes;
+				geometryIndices.SizeInBytes = static_cast<UINT>(prepared.trail.indices.size() * sizeof(std::uint32_t));
+			}
+			else if (forestObject)
+			{
+				geometryVertices.BufferLocation = m_forestVertexBuffer->GetGPUVirtualAddress();
+				geometryVertices.SizeInBytes = m_forestVertexCount * sizeof(SceneVertex);
+				geometryIndices.BufferLocation = m_forestIndexBuffer->GetGPUVirtualAddress();
+				geometryIndices.SizeInBytes = m_forestIndexCount * sizeof(std::uint32_t);
+			}
+			m_commandList->IASetVertexBuffers(0, 1, &geometryVertices);
+			m_commandList->IASetIndexBuffer(&geometryIndices);
+			activeMesh = bufferMesh;
+			activeModel = modelIndex;
+		}
+		m_commandList->SetGraphicsRootConstantBufferView(2, bindings.frameAddress + offset);
+		const auto* model = importedObject ? &m_productionModels.at(modelIndex) : nullptr;
+		const auto submit = [&](MeshRange range)
+		{
+			++statistics.drawCalls;
+			statistics.triangles += range.indexCount / 3;
+			if (impostor) ++statistics.impostorDrawCalls;
+			if (model)
+			{
+				if (model->mesh.name.starts_with("perf_")) ++statistics.reducedDrawCalls;
+				if (model->mesh.name.starts_with("fir_tree_far_")) ++statistics.farLodDrawCalls;
+				if (m_profilerEnabled) statistics.trianglesByModel[model->mesh.name] += range.indexCount / 3;
+			}
+			m_commandList->DrawIndexedInstanced(range.indexCount, 1, range.firstIndex, 0, 0);
+		};
+		if ((geometryPass || shadowPass < CascadeCount) && context.forestScene && m_sceneCullingEnabled && model &&
+			!model->mesh.ranges[rangeIndex].chunks.empty())
+		{
+			const auto planes = SceneVisibility::BuildClipPlanes(currentTransform);
+			MeshRange visibleRun{};
+			for (const auto& chunk : model->mesh.ranges[rangeIndex].chunks)
+			{
+				if (!SceneVisibility::IntersectsClipVolume(chunk.bounds.minimum, chunk.bounds.maximum, planes) ||
+					!DrawBoundsReachReceiver(chunk.bounds, world, context, pass, shadowPass))
+				{
+					if (visibleRun.indexCount) submit(visibleRun);
+					visibleRun = {};
+					continue;
+				}
+
+				if (!visibleRun.indexCount) visibleRun.firstIndex = chunk.geometry.firstIndex;
+				visibleRun.indexCount += chunk.geometry.indexCount;
+			}
+			if (visibleRun.indexCount) submit(visibleRun);
+		}
+		else submit(trailObject ? MeshRange{0, static_cast<UINT>(prepared.trail.indices.size())} : mesh);
+	}
+	if (m_profilerEnabled)
+	{
+
+		statistics.visibilityCpuMs += Milliseconds(recordingBegin - visibilityBegin).count();
+		statistics.recordingCpuMs += Milliseconds(Clock::now() - recordingBegin).count();
+	}
+}
+
+
+void Renderer::RecordShadowPass(const RenderContext& context, const PreparedScene& prepared, DrawBindings& bindings)
+{
+	GpuEventScope shadowEvent(m_commandList.Get(),"Shadow maps");
+	auto shadowTiming=MeasureGpuPass("Shadow");
+	std::array<D3D12_RESOURCE_BARRIER, 3> shadowBarriers{};
+	ID3D12Resource* shadowResources[]{m_directionalShadow.Get(), m_spotShadow.Get(), m_pointShadow.Get()};
+	for (UINT index = 0; index < 3; ++index)
+	{
+		shadowBarriers[index] = TransitionBarrier(shadowResources[index], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+			D3D12_RESOURCE_STATE_DEPTH_WRITE);
+	}
+
+	m_commandList->ResourceBarrier(3, shadowBarriers.data());
+	m_commandList->SetPipelineState(m_shadowPipeline.Get());
+	const UINT dsvStride = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+	for (UINT pass = 0; pass < ShadowPassCount; ++pass)
+	{
+		const bool isDirectionalCascade = pass < CascadeCount;
+		const bool isSpotShadow = pass == CascadeCount;
+		const float localLightIntensity = isSpotShadow ? context.constants->spotColorIntensity.w : context.constants->pointColorIntensity.w;
+		const float shadowLightIntensity = isDirectionalCascade ? context.constants->lightColorIntensity.w : localLightIntensity;
+		const bool activeLight = shadowLightIntensity > 0.0f;
+		std::string passName;
+		if (m_profilerEnabled)
+		{
+			if (isDirectionalCascade) passName = "Shadow cascade " + std::to_string(pass);
+			else if (isSpotShadow) passName = "Shadow spot";
+			else passName = "Shadow point " + std::to_string(pass - CascadeCount - 1);
+			if (!activeLight) passName += " clear only";
+		}
+		auto shadowPassTiming = MeasureGpuPass(passName);
+		const UINT resolution = isDirectionalCascade || isSpotShadow ? context.shadowQuality.mapResolution : context.shadowQuality.pointResolution;
+		const D3D12_VIEWPORT shadowViewport{0, 0, static_cast<float>(resolution), static_cast<float>(resolution), 0, 1};
+		const D3D12_RECT shadowScissor{0, 0, static_cast<LONG>(resolution), static_cast<LONG>(resolution)};
+		m_commandList->RSSetViewports(1, &shadowViewport);
+		m_commandList->RSSetScissorRects(1, &shadowScissor);
+		auto dsv = m_dsvHandle;
+		dsv.ptr += (1 + pass) * dsvStride;
+		m_commandList->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
+		m_commandList->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+
+		if (activeLight)
+			DrawVisibleScenePass(context.shadowViewProjection[pass], context, prepared, bindings, ScenePass::Shadow, pass);
+	}
+
+	for (auto& barrier : shadowBarriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+	m_commandList->ResourceBarrier(3, shadowBarriers.data());
+}
+
+
+void Renderer::RecordAtmospherePass(const SequenceFrame& frame, const RenderContext& context, bool reflected,
+	D3D12_CPU_DESCRIPTOR_HANDLE output)
+{
+	if((!context.forestScene&&!context.cloudScene)||m_debugView||(reflected&&!context.forestScene))return;
+	AtmosphereFrame atmosphere;
+
+	const XMMATRIX passWorld = reflected ? XMMatrixInverse(nullptr, context.mirror * context.view) : context.cameraWorld;
+	const XMMATRIX passViewProjection = reflected ? context.reflectionViewProjection : context.viewProjection;
+	XMStoreFloat4x4(&atmosphere.inverseViewProjection, XMMatrixInverse(nullptr, passViewProjection));
+	for(UINT cascade=0;cascade<CascadeCount;++cascade)XMStoreFloat4x4(&atmosphere.directionalViewProjection[cascade],context.shadowViewProjection[cascade]);
+	XMStoreFloat3(&atmosphere.cameraPosition,passWorld.r[3]);
+	XMStoreFloat3(&atmosphere.cameraForward,passWorld.r[2]);
+	XMStoreFloat3(&atmosphere.lightDirection,context.directional);
+	atmosphere.lightColor={frame.style.lightColor[0],frame.style.lightColor[1],frame.style.lightColor[2]};
+	atmosphere.lightIntensity=context.constants->lightColorIntensity.w;
+	if (context.cloudScene)
+	{
+		const float cloudEntry = frame.stage == CinematicStage::Cloud ? frame.stageTime : 1.0f;
+		const float skyCoverage = std::clamp(cloudEntry, 0.0f, 1.0f);
+		atmosphere.highCloudCoverage = skyCoverage * (1.0f - 0.75f * context.weather.storm);
+	}
+	if (context.cloudScene && context.weather.storm > 0.0f)
+	{
+		const float skyScale = 1.0f - 0.82f * context.weather.storm;
+		atmosphere.skyZenith.x *= skyScale;
+		atmosphere.skyZenith.y *= skyScale;
+		atmosphere.skyZenith.z *= skyScale;
+		atmosphere.skyHorizon.x *= skyScale;
+		atmosphere.skyHorizon.y *= skyScale;
+		atmosphere.skyHorizon.z *= skyScale;
+		atmosphere.lightIntensity *= context.weather.sunlight;
+	}
+	atmosphere.cascadeFar=CascadeFar; atmosphere.wind={.35f,0,.18f}; atmosphere.elapsed=frame.elapsed;
+	atmosphere.fogDensity=m_titlePresentation ? .004f : .006f;
+	atmosphere.fogColor={.54f,.61f,.60f};
+	if (m_titlePresentation) atmosphere.lightIntensity *= .85f;
+	atmosphere.nearClip=NearClip; atmosphere.farClip=FarClip; atmosphere.frameIndex=m_frameIndex;
+	atmosphere.viewIndex=reflected?1u:0u; atmosphere.reflectionHeight=context.reflectionHeight;
+	atmosphere.width=reflected?context.reflectionWidth:m_width; atmosphere.height=reflected?context.reflectionHeightPixels:m_height;
+	atmosphere.shadowMapResolution=context.shadowQuality.mapResolution; atmosphere.quality=m_quality;
+	atmosphere.shadowsEnabled=m_shadowsEnabled; atmosphere.fogEnabled=context.forestScene&&m_fogEnabled;
+	const auto* reflectionRect = reflected ? &context.reflectionColorRect : nullptr;
+	m_atmosphere->Render(m_commandList.Get(), output, atmosphere, reflectionRect);
+}
+
+
+void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContext& context,
+	const PreparedScene& prepared, DrawBindings& bindings, bool reflectionPass, bool geometryOnly)
+{
+	const UINT passWidth = reflectionPass ? context.reflectionWidth : m_width;
+	const UINT passHeight = reflectionPass ? context.reflectionHeightPixels : m_height;
+	const D3D12_VIEWPORT passViewport{0,0,static_cast<float>(passWidth),
+		static_cast<float>(passHeight),0,1};
+	const D3D12_RECT passScissor{0,0,static_cast<LONG>(passWidth),
+		static_cast<LONG>(passHeight)};
+	m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
+
+	ID3D12DescriptorHeap* heaps[]{m_srvHeap.Get()};
+	m_commandList->SetDescriptorHeaps(1, heaps);
+	m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	GpuEventScope geometryEvent(m_commandList.Get(),reflectionPass ? "Planar reflection" : "GBuffer and lighting");
+	const char* geometryPassName = geometryOnly
+		? (reflectionPass ? "Warmup reflection geometry" : "Warmup main geometry")
+		: (reflectionPass ? "Reflection geometry" : "Main geometry");
+	auto geometryTiming = MeasureGpuPass(geometryPassName);
+	const UINT frameSlot = reflectionPass ? ReflectionFrameSlot : MainFrameSlot;
+	m_commandList->SetGraphicsRootConstantBufferView(0,
+		bindings.frameAddress + frameSlot * FrameConstantStride);
+	auto table = bindings.firstTable;
+	if (reflectionPass) table.ptr += SceneSrvCount*static_cast<UINT64>(bindings.srvStride);
+	m_commandList->SetGraphicsRootDescriptorTable(1,table);
+	m_commandList->SetPipelineState(m_pipelineState.Get());
+	std::array<D3D12_RESOURCE_BARRIER,4> gBarriers{};
+	std::array<D3D12_CPU_DESCRIPTOR_HANDLE,4> gHandles{};
+	for (UINT index = 0; index < 4; ++index)
+	{
+		gBarriers[index] = TransitionBarrier(m_gBuffer[index].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+			D3D12_RESOURCE_STATE_RENDER_TARGET);
+		gHandles[index] = m_rtvStart;
+		gHandles[index].ptr += (FrameCount+index)*m_rtvDescriptorSize;
+	}
+
+	m_commandList->ResourceBarrier(4,gBarriers.data());
+	auto dsv = m_dsvHandle;
+	if (reflectionPass)
+	{
+		const UINT dsvStride = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+		dsv.ptr += (1 + ShadowPassCount) * dsvStride;
+	}
+	m_commandList->OMSetRenderTargets(4,gHandles.data(),FALSE,&dsv);
+	const float zero[4]{};
+	for (auto handle : gHandles) m_commandList->ClearRenderTargetView(handle,zero,0,nullptr);
+	m_commandList->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);
+	m_commandList->RSSetViewports(1,&passViewport);
+	const auto& geometryScissor = reflectionPass ? context.reflectionGeometryRect : passScissor;
+	m_commandList->RSSetScissorRects(1, &geometryScissor);
+	const XMMATRIX passViewProjection = reflectionPass ? context.reflectionViewProjection : context.viewProjection;
+	const ScenePass drawPass = reflectionPass ? ScenePass::Reflection : ScenePass::Main;
+	DrawVisibleScenePass(passViewProjection, context, prepared, bindings, drawPass);
+
+	for (auto& barrier : gBarriers) std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+	m_commandList->ResourceBarrier(4,gBarriers.data());
+	geometryTiming=GpuProfiler::Scope{};
+
+	if (geometryOnly) return;
+	auto* passDepth = reflectionPass ? m_reflectionDepth.Get() : m_depthBuffer.Get();
+	auto passDepthBarrier = TransitionBarrier(passDepth, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	m_commandList->ResourceBarrier(1,&passDepthBarrier);
+
+	auto* passColor = reflectionPass ? m_reflectionColor.Get() : m_postProcess->SceneColor();
+	auto passColorBarrier = TransitionBarrier(passColor, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+		D3D12_RESOURCE_STATE_RENDER_TARGET);
+	m_commandList->ResourceBarrier(1,&passColorBarrier);
+	auto output = context.hdrRtv;
+	if (reflectionPass)
+	{
+		output = m_rtvStart;
+		output.ptr += (FrameCount+4)*m_rtvDescriptorSize;
+	}
+	m_commandList->OMSetRenderTargets(1,&output,FALSE,nullptr);
+	auto lightingTiming=MeasureGpuPass(reflectionPass?"Reflection lighting":"Main lighting");
+	m_commandList->ClearRenderTargetView(output, frame.style.clearColor.data(), 0, nullptr);
+	m_commandList->SetPipelineState(m_lightingPipeline.Get());
+	m_commandList->SetGraphicsRootDescriptorTable(1,table);
+	if (reflectionPass) m_commandList->RSSetScissorRects(1, &context.reflectionColorRect);
+	m_commandList->DrawInstanced(3,1,0,0);
+	lightingTiming=GpuProfiler::Scope{};
+	if (reflectionPass)
+	{
+
+		if(context.forestScene&&!m_debugView)
+		{
+			GpuEventScope reflectedAir(m_commandList.Get(),"Reflected sky and fog");
+			auto reflectedAirTiming=MeasureGpuPass("Reflection atmosphere");
+			RecordAtmospherePass(frame, context, true, output);
+		}
+
+		std::swap(passColorBarrier.Transition.StateBefore,passColorBarrier.Transition.StateAfter);
+		m_commandList->ResourceBarrier(1,&passColorBarrier);
+		std::swap(passDepthBarrier.Transition.StateBefore,passDepthBarrier.Transition.StateAfter);
+		m_commandList->ResourceBarrier(1,&passDepthBarrier);
+	}
+}
+
+
+void Renderer::RecordWaterPass(const SequenceFrame& frame, const RenderContext& context, const SceneObject& waterObject)
+{
+	GpuEventScope waterEvent(m_commandList.Get(),"Water optics");
+	auto waterTiming=MeasureGpuPass("Water");
+
+	WaterFrame water;
+	XMStoreFloat4x4(&water.viewProjection, context.viewProjection);
+	XMStoreFloat4x4(&water.previousViewProjection,context.previousViewProjection);
+	XMStoreFloat4x4(&water.inverseViewProjection,XMMatrixInverse(nullptr,context.view*context.projection));
+	XMStoreFloat4x4(&water.reflectionViewProjection,context.reflectionViewProjection);
+	for (UINT cascade = 0; cascade < CascadeCount; ++cascade)
+		XMStoreFloat4x4(&water.directionalViewProjection[cascade], context.shadowViewProjection[cascade]);
+	XMStoreFloat3(&water.cameraPosition, context.cameraWorld.r[3]);
+	XMStoreFloat3(&water.cameraRight, context.cameraWorld.r[0]);
+	XMStoreFloat3(&water.cameraUp, context.cameraWorld.r[1]);
+	XMStoreFloat3(&water.lightDirection, context.directional);
+	water.lightColor={frame.style.lightColor[0],frame.style.lightColor[1],frame.style.lightColor[2]};
+	water.lightIntensity=context.constants->lightColorIntensity.w; water.cascadeFar=CascadeFar;
+	water.environmentIntensity=m_iblEnabled?.55f:0.f;
+	water.elapsed=m_waterClockOverride>=0 ? m_waterClockOverride:frame.elapsed;
+	water.flowSpeed=m_waterFlowSpeed;
+	water.titlePresentation = m_titlePresentation;
+	water.surfaceHeight=WaterMaterial::SurfaceHeight;
+	water.obstacleMask=m_waterObstacleMask;
+	if (m_sceneLayout && m_sceneLayout->HasOverrides(CinematicStage::Forest))
+	{
+		for (unsigned index = 0; index < RiverFlow::ObstacleCount; ++index)
+		{
+			const auto offset = m_sceneLayout->RiverObstacleOffset(index);
+
+			if (offset.x != 0 || offset.y != 0 || offset.z != 0)
+				water.obstacleMask &= ~(1u << index);
+		}
+	}
+
+	const float reflectionScaleX = static_cast<float>(context.reflectionWidth) / m_width;
+	const float reflectionScaleY = static_cast<float>(context.reflectionHeightPixels) / m_height;
+	water.reflectionViewportScale = {reflectionScaleX, reflectionScaleY};
+	water.frameIndex=m_frameIndex;water.reflectionEnabled=context.renderReflection;
+	water.refractionEnabled=m_waterRefractionEnabled;water.shadowsEnabled=m_shadowsEnabled;
+	water.shadowResolution=context.shadowQuality.mapResolution;water.debugView=m_waterDebugView;
+	const auto& model=m_productionModels[waterObject.assetMesh];
+	D3D12_VERTEX_BUFFER_VIEW waterVertices{model.vertices->GetGPUVirtualAddress(),static_cast<UINT>(model.vertices->GetDesc().Width),sizeof(SceneVertex)};
+	D3D12_INDEX_BUFFER_VIEW waterIndices{model.indices->GetGPUVirtualAddress(),static_cast<UINT>(model.indices->GetDesc().Width),model.indexFormat};
+
+	auto velocityRtv = m_rtvStart;
+	velocityRtv.ptr += (FrameCount + 3) * m_rtvDescriptorSize;
+	m_water->Render(m_commandList.Get(),m_postProcess->SceneColor(),context.hdrRtv,m_depthBuffer.Get(),m_dsvHandle,
+		m_gBuffer[3].Get(),velocityRtv,waterVertices,waterIndices,model.mesh.ranges[waterObject.assetRange].geometry,water);
+}
+
+
+void Renderer::RecordCloudPass(const SequenceFrame& frame, const RenderContext& context)
+{
+	GpuEventScope cloudEvent(m_commandList.Get(),"Volumetric cloud");
+	auto cloudTiming=MeasureGpuPass("Cloud");
+
+	CloudFrame cloud;
+	XMStoreFloat4x4(&cloud.viewProjection, context.viewProjection);
+	XMStoreFloat4x4(&cloud.inverseViewProjection,XMMatrixInverse(nullptr,context.view*context.projection));
+	XMStoreFloat3(&cloud.cameraPosition,context.cameraWorld.r[3]);
+	XMStoreFloat3(&cloud.lightDirection,context.directional);
+	const float directionalIntensity = context.constants->lightColorIntensity.w;
+	cloud.lightRadiance = {frame.style.lightColor[0] * directionalIntensity * context.weather.sunlight,
+		frame.style.lightColor[1] * directionalIntensity * context.weather.sunlight,
+		frame.style.lightColor[2] * directionalIntensity * context.weather.sunlight};
+	cloud.bottom=context.weather.cloudBottom;
+	if (m_sceneLayout)
+	{
+
+		const float cloudToStorm = AtmosphericWeather::Ramp(frame.elapsed, 52.0f, 56.0f);
+		const float stormToClearing = AtmosphericWeather::Ramp(frame.elapsed, 70.0f, 74.0f);
+		const auto clear = m_sceneLayout->Offset(CinematicStage::Cloud, SceneLayout::CloudFieldId);
+		const auto storm = m_sceneLayout->Offset(CinematicStage::Storm, SceneLayout::CloudFieldId);
+		const auto clearing = m_sceneLayout->Offset(CinematicStage::AfterStorm, SceneLayout::CloudFieldId);
+		const auto stormApproachOffset = XMVectorLerp(XMLoadFloat3(&clear), XMLoadFloat3(&storm), cloudToStorm);
+		const auto currentCloudOffset = XMVectorLerp(stormApproachOffset, XMLoadFloat3(&clearing), stormToClearing);
+		XMStoreFloat3(&cloud.offset, currentCloudOffset);
+	}
+	cloud.top=context.weather.cloudTop;
+	cloud.recoveryCrownHeight=context.weather.recoveryCrownHeight;
+	cloud.coverage=context.weather.coverage;
+	cloud.extinction=context.weather.extinction;
+	cloud.storm=context.weather.storm;
+	cloud.clearing=context.weather.clearing;
+	cloud.hazeEnabled=m_fogEnabled;
+	cloud.flash=context.lightning.flash;
+	cloud.lightningPosition=context.lightning.position;
+	cloud.boltIntensity=context.lightning.bolt;
+	if (context.lightning.eventIndex < LightningEvents::Events.size())
+	{
+		const auto& event=LightningEvents::Events[context.lightning.eventIndex];
+		cloud.lightning=LightningEvents::BuildBolt(event);
+		cloud.violetLightning=event.horizontalViolet;
+	}
+	if (m_sceneLayout)
+	{
+
+		if (const auto preview = m_sceneLayout->ActiveDebugStrike(frame.stage, frame.stageTime, frame.playing))
+		{
+			const auto& [strike, age] = *preview;
+			const float pulse = LightningEvents::Pulse(age, 0, .012f, .15f);
+			cloud.flash = 1.15f * pulse;
+			cloud.lightningPosition = strike.position;
+			cloud.boltIntensity = .45f * pulse;
+			cloud.lightning = LightningEvents::BuildBoltAt(LightningEvents::Events.front(), strike.position);
+			cloud.violetLightning = true;
+		}
+	}
+	cloud.wind={context.weather.meanWind[0],context.weather.meanWind[1],context.weather.meanWind[2]};
+	cloud.elapsed=frame.elapsed;
+	cloud.frameIndex=m_frameIndex;
+	cloud.historyRevision=frame.historyRevision;
+	cloud.temporalEnabled=!context.freeCamera;
+	cloud.quality=m_quality;
+	m_cloud->Render(m_commandList.Get(),context.hdrRtv,cloud,m_profilerEnabled?m_profiler.get():nullptr);
+}
+
+
+void Renderer::RecordParticlePass(const SequenceFrame& frame, const RenderContext& context, bool rainParticles)
+{
+	GpuEventScope particleEvent(m_commandList.Get(),"GPU particles");
+	auto particleTiming=MeasureGpuPass("Particle");
+
+	GpuParticleFrame particles;
+	XMStoreFloat4x4(&particles.viewProjection, context.viewProjection);  
+	XMStoreFloat3(&particles.cameraPosition,context.cameraWorld.r[3]);
+	XMStoreFloat3(&particles.cameraRight,context.cameraWorld.r[0]);
+	XMStoreFloat3(&particles.cameraUp,context.cameraWorld.r[1]);
+	XMStoreFloat3(&particles.cameraForward,context.cameraWorld.r[2]);
+	XMStoreFloat3(&particles.lightDirection,context.directional);
+	particles.lightRadiance={context.constants->lightColorIntensity.x*context.constants->lightColorIntensity.w,
+		context.constants->lightColorIntensity.y*context.constants->lightColorIntensity.w,
+		context.constants->lightColorIntensity.z*context.constants->lightColorIntensity.w};
+	particles.pointPositionRange=context.constants->pointPositionRange;
+	particles.pointColorIntensity=context.constants->pointColorIntensity;
+	particles.spotPositionRange=context.constants->spotPositionRange;
+	particles.spotDirectionOuterCone=context.constants->spotDirectionOuterCone;
+	particles.spotColorIntensity=context.constants->spotColorIntensity;
+	particles.spotInnerCone=context.constants->spotInnerCone;
+	particles.iceTime = frame.stageTime;
+	particles.nearClip = NearClip;
+	particles.farClip = FarClip;
+	if (context.forestScene)
+	{
+		particles.mode = ParticleMode::Forest;
+
+		particles.fragmentsEnabled = false;
+		particles.elapsedTime = frame.elapsed;
+		particles.wind = {0.35f,0,0.18f};
+	}
+	else if (rainParticles)
+	{
+		particles.mode = ParticleMode::Rain;
+		particles.fragmentsEnabled = false;
+		particles.elapsedTime = frame.elapsed;
+		particles.opacity = context.weather.rain;
+
+		constexpr float verticalRainSpeed = -9.0f;
+		particles.wind = {context.weather.wind[0], verticalRainSpeed, context.weather.wind[2]};
+		particles.rainDisplacement = {context.weather.windDisplacement[0], verticalRainSpeed * frame.elapsed,
+			context.weather.windDisplacement[2]};
+		if (!context.freeCamera)
+		{
+			const auto velocity = AtmosphericWeather::CameraVelocity(frame.elapsed);
+			particles.cameraVelocity = {velocity[0],velocity[1],velocity[2]};
+		}
+		particles.lightRadiance.x *= context.weather.sunlight;
+		particles.lightRadiance.y *= context.weather.sunlight;
+		particles.lightRadiance.z *= context.weather.sunlight;
+		particles.lightRadiance.x += .72f * context.lightning.flash;
+		particles.lightRadiance.y += .84f * context.lightning.flash;
+		particles.lightRadiance.z += 1.12f * context.lightning.flash;
+	}
+	particles.width = m_width;
+	particles.height = m_height;
+	particles.frameIndex = m_frameIndex;
+	particles.quality = m_quality;
+	m_gpuParticles->Render(m_commandList.Get(),context.hdrRtv,particles);
+}
+
+
+void Renderer::RecordPostProcessPass(const SequenceFrame& frame, const RenderContext& context,
+	D3D12_CPU_DESCRIPTOR_HANDLE output)
+{
+
+	const auto hdrBarrier = TransitionBarrier(m_postProcess->SceneColor(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	m_commandList->ResourceBarrier(1,&hdrBarrier);
+	PostProcessSettings post;
+	post.exposureEv = frame.postProcess.exposureEv;
+	post.bloomThreshold = frame.postProcess.bloomThreshold;
+	post.bloomStrength = frame.postProcess.bloomIntensity;
+	post.saturation = frame.postProcess.saturation;
+	post.colorTint = frame.postProcess.colorTint;
+	post.motionScale = frame.postProcess.motionBlurStrength;
+	post.maxDofRadiusPixels = frame.postProcess.dofStrength;
+	post.vignette = frame.postProcess.vignette;
+	post.whiteBlend = m_transitionEnabled && !context.freeCamera ? frame.postProcess.whiteBlend : 0;
+	post.blackBlend = m_transitionEnabled && !context.freeCamera ? frame.postProcess.blackBlend : 0;
+	if (m_titlePresentation)
+	{
+
+		post.overlayOpacity = 1.0f - std::clamp(post.blackBlend, 0.0f, 1.0f);
+	}
+	else if (m_cinematicMenuAvailable && CinematicMenu::PageFor(frame.stage) == CinematicMenu::Page::End)
+	{
+		post.overlayOpacity = 1.0f;
+	}
+	post.focusDistance = context.cameraState.focusDistance;
+	post.aperture = context.cameraState.aperture;
+	post.nearClip = NearClip;
+	post.farClip = FarClip;
+	post.bloomEnabled = m_bloomEnabled;
+
+	post.dofEnabled = m_dofEnabled && !context.cloudScene && !context.freeCamera;
+	post.motionEnabled = m_motionEnabled && !context.freeCamera;
+	post.debugGBuffer = m_debugView;
+	{
+		GpuEventScope postEvent(m_commandList.Get(),"HDR post processing");
+		auto postTiming = MeasureGpuPass("PostProcess");
+		m_postProcess->Render(m_commandList.Get(), output, post);
+	}
+
+	const auto depthBarrier = TransitionBarrier(m_depthBuffer.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+		D3D12_RESOURCE_STATE_DEPTH_WRITE);
+	m_commandList->ResourceBarrier(1, &depthBarrier);
+}
+

@@ -1,0 +1,18 @@
+{
+  "author": "Joseph SARDIN",
+  "license": "CC0",
+  "url": "https://bigsoundbank.com/rain-and-storm-s0124.html",
+  "source_sha256": "d37affc216bd76b5f1964fbafacb19644ac057b00a099d96dff061ec2b5a2643",
+  "sha256": "80778dd9cbd7005d562695dbf9afc74e6ff69cdba9a790f9778e0a12721060dc",
+  "sample_rate": 44100,
+  "channels": 2,
+  "bits": 16,
+  "excerpt_seconds": [
+    1,
+    28
+  ],
+  "loop_seconds": 24,
+  "overlap_seconds": 3,
+  "rms": 0.03993305405155519,
+  "peak": 0.5
+}

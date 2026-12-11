@@ -1,0 +1,338 @@
+﻿#include "ProductionAssets.h"
+#include <Windows.h>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <stdexcept>
+#include <type_traits>
+
+namespace
+{
+class Reader
+{
+  public:
+    explicit Reader(const std::filesystem::path &path) : stream(path, std::ios::binary)
+    {
+        if (!stream)
+            throw std::runtime_error("Could not open production mesh.");
+
+        stream.seekg(0, std::ios::end);
+        remaining = static_cast<std::size_t>(stream.tellg());
+        stream.seekg(0);
+        if (remaining > 256u * 1024u * 1024u)
+            throw std::runtime_error("Production mesh exceeds 256 MiB limit.");
+    }
+    void Read(void *destination, std::size_t bytes)
+    {
+
+        if (bytes > remaining || !stream.read(static_cast<char *>(destination), static_cast<std::streamsize>(bytes)))
+            throw std::runtime_error("Truncated production mesh.");
+        remaining -= bytes;
+    }
+    template <class T> T Value()
+    {
+
+        static_assert(std::is_trivially_copyable_v<T>);
+        T value{};
+        Read(&value, sizeof(T));
+        return value;
+    }
+    std::string String()
+    {
+
+        const auto bytes = Value<std::uint32_t>();
+        if (bytes > 260)
+            throw std::runtime_error("Mesh string is too long.");
+        std::string value(bytes, '\0');
+        Read(value.data(), bytes);
+        if (value.find('\0') != std::string::npos)
+            throw std::runtime_error("Mesh string contains embedded null.");
+        return value;
+    }
+    std::size_t Remaining() const
+    {
+
+        return remaining;
+    }
+
+  private:
+    std::ifstream stream;
+    std::size_t remaining = 0;
+};
+void Finite(const DirectX::XMFLOAT4 &value)
+{
+
+    if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z) || !std::isfinite(value.w))
+        throw std::runtime_error("Mesh material contains nonfinite values.");
+}
+}  
+
+AssetMesh LoadProductionMesh(const std::filesystem::path &path)
+{
+    Reader reader(path);
+
+    char magic[4]{};
+    reader.Read(magic, 4);
+    if (std::memcmp(magic, "FMSH", 4) != 0 || reader.Value<std::uint32_t>() != 1)
+        throw std::runtime_error("Unknown production mesh format.");
+    const auto vertexCount = reader.Value<std::uint32_t>();
+    const auto indexCount = reader.Value<std::uint32_t>();
+    const auto rangeCount = reader.Value<std::uint32_t>();
+    const auto materialCount = reader.Value<std::uint32_t>();
+    if (!vertexCount || vertexCount > 2000000 || !indexCount || indexCount > 6000000 || !rangeCount ||
+        rangeCount > 64 || !materialCount || materialCount > 64)
+        throw std::runtime_error("Production mesh counts exceed their limits.");
+    AssetMesh mesh;
+    mesh.bounds.minimum = reader.Value<DirectX::XMFLOAT3>();
+    mesh.bounds.maximum = reader.Value<DirectX::XMFLOAT3>();
+    mesh.name = reader.String();
+    const auto minimum = mesh.bounds.minimum, maximum = mesh.bounds.maximum;
+    if (!std::isfinite(minimum.x) || !std::isfinite(minimum.y) || !std::isfinite(minimum.z) ||
+        !std::isfinite(maximum.x) || !std::isfinite(maximum.y) || !std::isfinite(maximum.z) || minimum.x > maximum.x ||
+        minimum.y > maximum.y || minimum.z > maximum.z)
+        throw std::runtime_error("Invalid production mesh bounds.");
+
+    const auto folder = path.parent_path();
+    for (std::uint32_t i = 0; i < materialCount; ++i)
+    {
+        AssetMaterial material;
+        material.baseColor = reader.Value<DirectX::XMFLOAT4>();
+        material.pbr = reader.Value<DirectX::XMFLOAT4>();
+        Finite(material.baseColor);
+        Finite(material.pbr);
+        const auto alpha = reader.Value<std::uint32_t>();
+        material.cutout = alpha == 1;
+        material.alphaCutoff = reader.Value<float>();
+        if (alpha > 1 || !std::isfinite(material.alphaCutoff) || material.alphaCutoff < 0 || material.alphaCutoff > 1)
+            throw std::runtime_error("Invalid mesh alpha settings.");
+        for (auto &texture : material.textures)
+        {
+            const auto name = reader.String();
+            if (name.empty())
+                continue;
+            const std::filesystem::path relative(std::u8string(name.begin(), name.end()));
+            if (relative.is_absolute() || relative.has_parent_path() || relative.filename() != relative)
+                throw std::runtime_error("Texture must be in its mesh folder.");
+            texture = folder / relative;
+        }
+        mesh.materials.push_back(std::move(material));
+    }
+    for (std::uint32_t i = 0; i < rangeCount; ++i)
+    {
+        AssetRange range;
+        range.geometry.firstIndex = reader.Value<std::uint32_t>();
+        range.geometry.indexCount = reader.Value<std::uint32_t>();
+        range.material = reader.Value<std::uint32_t>();
+
+        const bool containsTriangles = range.geometry.indexCount != 0 && range.geometry.indexCount % 3 == 0;
+        const bool indicesInRange = range.geometry.firstIndex <= indexCount &&
+            range.geometry.indexCount <= indexCount - range.geometry.firstIndex;
+        if (!containsTriangles || !indicesInRange || range.material >= materialCount)
+            throw std::runtime_error("Invalid production mesh range.");
+        mesh.ranges.push_back(range);
+    }
+    mesh.vertices.resize(vertexCount);
+    mesh.indices.resize(indexCount);
+    reader.Read(mesh.vertices.data(), mesh.vertices.size() * sizeof(SceneVertex));
+    reader.Read(mesh.indices.data(), mesh.indices.size() * sizeof(std::uint32_t));
+    if (reader.Remaining() != 0)
+        throw std::runtime_error("Unexpected trailing production mesh data.");
+    for (auto index : mesh.indices)
+        if (index >= vertexCount)
+            throw std::runtime_error("Production mesh index exceeds vertices.");
+
+    const DirectX::XMFLOAT3 boundsCentre{
+        (minimum.x + maximum.x) * .5f, (minimum.y + maximum.y) * .5f, (minimum.z + maximum.z) * .5f};
+    for (const auto &vertex : mesh.vertices)
+    {
+        const auto values = std::bit_cast<std::array<float, 16>>(vertex);
+        for (float value : values)
+            if (!std::isfinite(value))
+                throw std::runtime_error("Nonfinite production vertex.");
+        const auto& normal = vertex.normal;
+        const float normalLengthSquared = normal.x * normal.x + normal.y * normal.y + normal.z * normal.z;
+        if (normalLengthSquared < .01f || normalLengthSquared > 4)
+            throw std::runtime_error("Invalid production mesh normal.");
+        const float fromCentreX = vertex.position.x - boundsCentre.x;
+        const float fromCentreY = vertex.position.y - boundsCentre.y;
+        const float fromCentreZ = vertex.position.z - boundsCentre.z;
+        const float radiusSquared = fromCentreX * fromCentreX + fromCentreY * fromCentreY + fromCentreZ * fromCentreZ;
+        mesh.boundingSphereRadius = std::max(mesh.boundingSphereRadius, std::sqrt(radiusSquared));
+    }
+
+    for (auto &range : mesh.ranges)
+    {
+        const auto boundsFor = [&](std::uint32_t firstIndex, std::uint32_t count)
+        {
+            const auto first = mesh.vertices[mesh.indices[firstIndex]].position;
+            SceneBounds bounds{first, first};
+            for (auto index = firstIndex + 1; index < firstIndex + count; ++index)
+            {
+                const auto point = mesh.vertices[mesh.indices[index]].position;
+                auto& low = bounds.minimum;
+                auto& high = bounds.maximum;
+                low = {std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
+                high = {std::max(high.x, point.x), std::max(high.y, point.y), std::max(high.z, point.z)};
+            }
+            return bounds;
+        };
+        const auto firstIndex = range.geometry.firstIndex;
+        const auto count = range.geometry.indexCount;
+        range.bounds = boundsFor(firstIndex, count);
+
+        const bool foliage = mesh.name.starts_with("forest_foliage_") ||
+            mesh.name.starts_with("perf_forest_foliage_");
+        if (foliage && count >= 3072)
+        {
+
+            std::map<std::pair<double, double>, std::vector<std::uint32_t>> cells;
+            for (std::uint32_t offset = 0; offset < count; offset += 3)
+            {
+                const auto* triangle = mesh.indices.data() + firstIndex + offset;
+                const auto& a = mesh.vertices[triangle[0]].position;
+                const auto& b = mesh.vertices[triangle[1]].position;
+                const auto& c = mesh.vertices[triangle[2]].position;
+                constexpr double cellSizeMetres = 6.0;
+                constexpr double triangleVertexCount = 3.0;
+                const double cellDivisor = cellSizeMetres * triangleVertexCount;
+                const double centreSumX = static_cast<double>(a.x) + b.x + c.x;
+                const double centreSumZ = static_cast<double>(a.z) + b.z + c.z;
+                const auto cellX = std::floor(centreSumX / cellDivisor);
+                const auto cellZ = std::floor(centreSumZ / cellDivisor);
+                auto& indices = cells[{cellZ, cellX}];
+                indices.insert(indices.end(), triangle, triangle + 3);
+            }
+            if (cells.size() > 1)
+            {
+                range.chunks.reserve(cells.size());
+                auto first = firstIndex;
+                for (const auto& [cell, indices] : cells)
+                {
+                    const auto length = static_cast<std::uint32_t>(indices.size());
+                    std::copy(indices.begin(), indices.end(), mesh.indices.begin() + first);
+                    range.chunks.push_back({{first, length}, boundsFor(first, length)});
+                    first += length;
+                }
+            }
+            continue;
+        }
+
+
+        const bool terrain = mesh.name == "forest_terrain";
+        const bool tree = mesh.name == "broadleaf_tree" || mesh.name.starts_with("fir_tree_cached_") ||
+            mesh.name.starts_with("perf_fir_tree_");
+        const std::uint32_t ChunkIndices = (terrain ? 512u : 4096u) * 3;
+        if ((!tree && !terrain) || count <= ChunkIndices) continue;
+        range.chunks.reserve(1 + (count - 1) / ChunkIndices);
+        for (std::uint32_t offset = 0; offset < count; offset += ChunkIndices)
+        {
+            const auto first = firstIndex + offset;
+            const auto length = std::min(ChunkIndices, count - offset);
+            range.chunks.push_back({{first, length}, boundsFor(first, length)});
+        }
+    }
+    return mesh;
+}
+
+std::filesystem::path ProductionAssetFolder()
+{
+
+    wchar_t executable[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        throw std::runtime_error("Could not find production asset folder.");
+    return std::filesystem::path(executable).parent_path() / L"Assets" / L"Production";
+}
+
+int RunProductionAssetSelfTest()
+{
+
+    const auto folder = ProductionAssetFolder();
+    std::ifstream manifest(folder / "meshes.txt");
+    if (!manifest)
+        throw std::runtime_error("Production manifest is missing.");
+    std::string name;
+    std::filesystem::path sample;
+    size_t count = 0;
+    while (std::getline(manifest, name))
+    {
+        if (name.empty())
+            continue;
+        const auto path = folder / std::filesystem::path(std::u8string(name.begin(), name.end()));
+        const auto mesh = LoadProductionMesh(path);
+        if (mesh.ranges.empty())
+            throw std::runtime_error("Production model has no drawable ranges.");
+
+
+
+        for (const auto &range : mesh.ranges)
+        {
+            const auto minimum = range.bounds.minimum, maximum = range.bounds.maximum;
+            if (!std::isfinite(minimum.x) || !std::isfinite(minimum.y) || !std::isfinite(minimum.z) ||
+                !std::isfinite(maximum.x) || !std::isfinite(maximum.y) || !std::isfinite(maximum.z) ||
+                minimum.x > maximum.x || minimum.y > maximum.y || minimum.z > maximum.z)
+                throw std::runtime_error("Invalid production range bounds.");
+            const auto end = range.geometry.firstIndex + range.geometry.indexCount;
+            for (auto index = range.geometry.firstIndex; index < end; ++index)
+            {
+                const auto point = mesh.vertices[mesh.indices[index]].position;
+                if (point.x < minimum.x || point.x > maximum.x || point.y < minimum.y || point.y > maximum.y ||
+                    point.z < minimum.z || point.z > maximum.z)
+                    throw std::runtime_error("Production range bounds exclude a referenced vertex.");
+            }
+        }
+        for (const auto &material : mesh.materials)
+            for (const auto &texture : material.textures)
+                if (!texture.empty() && !std::filesystem::exists(texture))
+                    throw std::runtime_error("Production texture is missing.");
+        if (sample.empty())
+            sample = path;
+        ++count;
+    }
+    if (count < 29)
+        throw std::runtime_error("The 29 source models must remain available alongside authored batches.");
+    std::ifstream original(sample, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(original)), {});
+    const auto temporary = std::filesystem::temp_directory_path() /
+                           (L"fragments-mesh-validation-" + std::to_wstring(GetCurrentProcessId()) + L".fmesh");
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
+    } cleanup{temporary};
+    auto rejects = [&](const std::vector<char> &malformed) {
+        {
+            std::ofstream stream(temporary, std::ios::binary);
+            stream.write(malformed.data(), static_cast<std::streamsize>(malformed.size()));
+        }
+        try
+        {
+            static_cast<void>(LoadProductionMesh(temporary));
+        }
+        catch (const std::runtime_error &)
+        {
+            return;
+        }
+        throw std::runtime_error("Malformed external mesh was accepted.");
+    };
+
+    rejects(std::vector<char>(bytes.begin(), bytes.begin() + std::min<size_t>(bytes.size(), 60)));
+    auto invalid = bytes;
+    const std::uint32_t excessive = 0xffffffffu;
+    std::memcpy(invalid.data() + 8, &excessive, 4);
+    rejects(invalid);
+    invalid = bytes;
+    std::memcpy(invalid.data() + invalid.size() - 4, &excessive, 4);
+    rejects(invalid);
+    invalid = bytes;
+    invalid[0] = 'X';
+    rejects(invalid);
+    return 0;
+}

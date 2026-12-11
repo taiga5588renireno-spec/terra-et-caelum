@@ -1,0 +1,51 @@
+<Project>
+  <ItemGroup>
+    <PrecompiledShader Include="TexturedMesh.VSMain.vs_5_0" Source="TexturedMesh.hlsl" Entry="VSMain" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.VSStaticTree.vs_5_0" Source="TexturedMesh.hlsl" Entry="VSStaticTree" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.VSPackedTree.vs_5_0" Source="TexturedMesh.hlsl" Entry="VSPackedTree" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.VSStaticPackedTree.vs_5_0" Source="TexturedMesh.hlsl" Entry="VSStaticPackedTree" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.VSImpostor.vs_5_0" Source="TexturedMesh.hlsl" Entry="VSImpostor" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.ShadowVS.vs_5_0" Source="TexturedMesh.hlsl" Entry="ShadowVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.PackedTreeShadowVS.vs_5_0" Source="TexturedMesh.hlsl" Entry="PackedTreeShadowVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.OpaqueTreeShadowVS.vs_5_0" Source="TexturedMesh.hlsl" Entry="OpaqueTreeShadowVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.VSFullScreen.vs_5_0" Source="TexturedMesh.hlsl" Entry="VSFullScreen" Profile="vs_5_0" />
+    <PrecompiledShader Include="TexturedMesh.GBufferMain.ps_5_0" Source="TexturedMesh.hlsl" Entry="GBufferMain" Profile="ps_5_0" />
+    <PrecompiledShader Include="TexturedMesh.ImpostorGBuffer.ps_5_0" Source="TexturedMesh.hlsl" Entry="ImpostorGBuffer" Profile="ps_5_0" />
+    <PrecompiledShader Include="TexturedMesh.ImpostorShadow.ps_5_0" Source="TexturedMesh.hlsl" Entry="ImpostorShadow" Profile="ps_5_0" />
+    <PrecompiledShader Include="TexturedMesh.ShadowPS.ps_5_0" Source="TexturedMesh.hlsl" Entry="ShadowPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="TexturedMesh.LightingPS.ps_5_0" Source="TexturedMesh.hlsl" Entry="LightingPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="Atmosphere.VSFullScreen.vs_5_0" Source="Atmosphere.hlsl" Entry="VSFullScreen" Profile="vs_5_0" />
+    <PrecompiledShader Include="Atmosphere.SkyFogPS.ps_5_0" Source="Atmosphere.hlsl" Entry="SkyFogPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="Particle.DustVS.vs_5_0" Source="Particle.hlsl" Entry="DustVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="Particle.FragmentVS.vs_5_0" Source="Particle.hlsl" Entry="FragmentVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="Particle.LeafVS.vs_5_0" Source="Particle.hlsl" Entry="LeafVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="Particle.RainVS.vs_5_0" Source="Particle.hlsl" Entry="RainVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="Particle.ParticlePS.ps_5_0" Source="Particle.hlsl" Entry="ParticlePS" Profile="ps_5_0" />
+    <PrecompiledShader Include="Particle.RainPS.ps_5_0" Source="Particle.hlsl" Entry="RainPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="Particle.ComputeIce.cs_5_0" Source="Particle.hlsl" Entry="ComputeIce" Profile="cs_5_0" />
+    <PrecompiledShader Include="Particle.ComputeForest.cs_5_0" Source="Particle.hlsl" Entry="ComputeForest" Profile="cs_5_0" />
+    <PrecompiledShader Include="Particle.ComputeRain.cs_5_0" Source="Particle.hlsl" Entry="ComputeRain" Profile="cs_5_0" />
+    <PrecompiledShader Include="PostProcess.VSFullScreen.vs_5_0" Source="PostProcess.hlsl" Entry="VSFullScreen" Profile="vs_5_0" />
+    <PrecompiledShader Include="PostProcess.MotionPS.ps_5_0" Source="PostProcess.hlsl" Entry="MotionPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="PostProcess.DofPS.ps_5_0" Source="PostProcess.hlsl" Entry="DofPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="PostProcess.ExtractPS.ps_5_0" Source="PostProcess.hlsl" Entry="ExtractPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="PostProcess.DownsamplePS.ps_5_0" Source="PostProcess.hlsl" Entry="DownsamplePS" Profile="ps_5_0" />
+    <PrecompiledShader Include="PostProcess.BlurPS.ps_5_0" Source="PostProcess.hlsl" Entry="BlurPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="PostProcess.UpsamplePS.ps_5_0" Source="PostProcess.hlsl" Entry="UpsamplePS" Profile="ps_5_0" />
+    <PrecompiledShader Include="PostProcess.CompositePS.ps_5_0" Source="PostProcess.hlsl" Entry="CompositePS" Profile="ps_5_0" />
+    <PrecompiledShader Include="VolumetricCloud.VSFullScreen.vs_5_0" Source="VolumetricCloud.hlsl" Entry="VSFullScreen" Profile="vs_5_0" />
+    <PrecompiledShader Include="VolumetricCloud.LightningVS.vs_5_0" Source="VolumetricCloud.hlsl" Entry="LightningVS" Profile="vs_5_0" />
+    <PrecompiledShader Include="VolumetricCloud.MarchPS.ps_5_0" Source="VolumetricCloud.hlsl" Entry="MarchPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="VolumetricCloud.TemporalPS.ps_5_0" Source="VolumetricCloud.hlsl" Entry="TemporalPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="VolumetricCloud.CompositePS.ps_5_0" Source="VolumetricCloud.hlsl" Entry="CompositePS" Profile="ps_5_0" />
+    <PrecompiledShader Include="VolumetricCloud.LightningPS.ps_5_0" Source="VolumetricCloud.hlsl" Entry="LightningPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="Water.WaterVS.vs_5_0" Source="Water.hlsl" Entry="WaterVS" Profile="vs_5_0" Optimization="/O3" />
+    <PrecompiledShader Include="Water.WaterPS.ps_5_0" Source="Water.hlsl" Entry="WaterPS" Profile="ps_5_0" Optimization="/O3" />
+  </ItemGroup>
+  <Target Name="CompilePlaybackShaders" AfterTargets="Build" Condition="'$(Configuration)' == 'Release' And Exists('$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\fxc.exe')"
+    Inputs="$(ProjectDir)..\Engine\shaders\%(PrecompiledShader.Source);$(MSBuildThisFileFullPath)"
+    Outputs="$(OutDir)ShaderCache\%(PrecompiledShader.Identity).cso">
+    <MakeDir Directories="$(OutDir)ShaderCache" />
+    <Exec Command="&quot;$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\fxc.exe&quot; /nologo /Ges %(PrecompiledShader.Optimization) /T %(PrecompiledShader.Profile) /E %(PrecompiledShader.Entry) /Fo &quot;$(OutDir)ShaderCache\%(PrecompiledShader.Identity).cso&quot; &quot;$(ProjectDir)..\Engine\shaders\%(PrecompiledShader.Source)&quot;" />
+  </Target>
+</Project>

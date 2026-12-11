@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "status": "pass",
+  "title": "Recorded flowing stream",
+  "seconds": 18.0,
+  "sample_rate": 44100,
+  "channels": 2,
+  "bits": 16,
+  "config_canonical_json_sha256": "e2ee77f02a4131c88720c23471f65b9a46d0feb021994fbe2b0fc1dad21e9925",
+  "sources": [
+    {
+      "file": "Art/Audio/Sources/pierre-sibanarco-2754-stream-24bit.flac",
+      "creator": "Pierre SIBANARCO",
+      "title": "Mountain stream #1",
+      "page": "https://bigsoundbank.com/mountain-stream-1-s2754.html",
+      "download": "https://bigsoundbank.com/UPLOAD/flac/2754.flac",
+      "license": "CC0-1.0",
+      "license_page": "https://bigsoundbank.com/licenses.html",
+      "acquired_local_date": "2026-10-19",
+      "original_bytes": 50577828,
+      "original_sha256": "78b3987f950a844bf6f5c723669861d1cb7f4df09f379ba944655f95aeaaff07",
+      "excerpt_original_start_seconds": 40,
+      "excerpt_seconds": 24,
+      "excerpt_sample_rate": 48000,
+      "excerpt_bits": 24,
+      "excerpt_channels": 2,
+      "acquisition": "Official lossless FLAC, extracted 40-64 seconds to a lossless 24-bit FLAC. Not an MP3 preview.",
+      "source_description_note": "The author describes a stream far from roads, with no birds around and no wind. This is source documentation, not a listening certification.",
+      "sha256": "e87aba624cc9fa486cc3509da2c5ac5ffd70d87278682a2ab8da7b2bde77a32c"
+    }
+  ],
+  "peak": 0.75,
+  "rms": 0.10256526192026182,
+  "clipped_samples": 0,
+  "normalization_gain": 1.8674451111422194,
+  "crossfade_seconds": 2.0,
+  "loop_seam_step": 0.051698355052339245,
+  "interior_step_99p9": 0.22841282387767978,
+  "loop_start_rms_100ms": 0.09944095434489203,
+  "loop_end_rms_100ms": 0.10123687550703353,
+  "background_music": "paused",
+  "synthetic_bird_layer": false,
+  "decoder": "imageio-ffmpeg 7.1-essentials_build-www.gyan.dev",
+  "limits": [
+    "A recorded stream excerpt, not a physical sound simulation of the rendered river.",
+    "No birds is the recordist description; signal tests are not a subjective listening certification.",
+    "Height attenuation is applied separately by AudioTrack, including the forest preview."
+  ],
+  "sha256": "3e46241d6e7a043ab37de11b64d987a82c7dfa76deaf5e7fc700f41c3abbfb93"
+}
