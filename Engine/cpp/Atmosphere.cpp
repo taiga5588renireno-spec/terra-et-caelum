@@ -1,4 +1,7 @@
 ﻿#include "../h/PlaybackShader.h"
+// 空と霧。雲より手前の空気感を、深度を見ながら全画面1パスで HDR に重ねる。
+// 問題は遠景が素の色のままだと地形と空が浮いて見えること。
+// 考えは距離と高さで霧を積み、影のカスケードも見て光の当たり方をそろえること。
 #include "Atmosphere.h"
 
 #include <Windows.h>
@@ -14,11 +17,13 @@ using Microsoft::WRL::ComPtr;
 
 namespace
 {
+// 失敗をその場で止める。空が欠けたまま進むと、原因が描画なのか生成なのか切り分けにくい。
 void CheckAtmosphere(HRESULT result, const char *operation)
 {
     if (FAILED(result))
         throw std::runtime_error(std::string(operation) + " failed.");
 }
+// シェーダは exe の隣に置く前提。作業フォルダに依存させると起動場所で壊れる。
 std::wstring AtmosphereShaderPath()
 {
     wchar_t path[MAX_PATH]{};
@@ -28,6 +33,7 @@ std::wstring AtmosphereShaderPath()
     const std::wstring executable(path, length);
     return executable.substr(0, executable.find_last_of(L"\\/") + 1) + L"Atmosphere.hlsl";
 }
+// 霧を積む歩数。霧は雲ほど形が細かくないので、歩数は少なめで足りる。
 UINT FogSteps(QualityPreset quality)
 {
 
@@ -44,6 +50,7 @@ UINT FogSteps(QualityPreset quality)
 }  
 
 
+// 生成時に定数サイズを固定で確認する。HLSL 側とずれたら描画前に気付きたい。
 Atmosphere::Atmosphere(ID3D12Device *device, ID3D12Resource *depth, ID3D12Resource *directionalShadow,
                        ID3D12Resource *reflectionDepth)
     : m_device(device)
@@ -60,6 +67,7 @@ Atmosphere::Atmosphere(ID3D12Device *device, ID3D12Resource *depth, ID3D12Resour
     RebindResources(depth, directionalShadow, reflectionDepth);
 }
 
+// Map したまま破棄しない。定数バッファは寿命の終わりで必ず Unmap する。
 Atmosphere::~Atmosphere()
 {
     for (UINT frame = 0; frame < FrameCount; ++frame)
@@ -68,6 +76,7 @@ Atmosphere::~Atmosphere()
 }
 
 
+// 入力は定数1つと SRV 2枚（深度・影）だけ。増やすほど結び直しの手間が増えるので絞る。
 void Atmosphere::CreatePipeline()
 {
     D3D12_DESCRIPTOR_RANGE range{};
@@ -80,6 +89,7 @@ void Atmosphere::CreatePipeline()
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable = {1, &range};
     parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    // 影は比較サンプラ。範囲外は白＝影なしにして、画面端が不自然に暗くならないようにする。
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
@@ -99,6 +109,7 @@ void Atmosphere::CreatePipeline()
                                                   IID_PPV_ARGS(&m_signature)),
                     "Create atmosphere root signature");
     const auto path = AtmosphereShaderPath();
+    // コンパイル失敗はシェーダのエラー文をそのまま出す。直す場所がすぐ分かる方がいい。
     const auto compile = [&](const char *entry, const char *profile, ComPtr<ID3DBlob> &shader) {
         const HRESULT result = LoadPlaybackShader(path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry,
                                                   profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, &shader, &errors);
@@ -112,6 +123,7 @@ void Atmosphere::CreatePipeline()
     pipeline.pRootSignature = m_signature.Get();
     pipeline.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
     pipeline.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
+    // 空と霧は上書きではなく重ねる。Src=1 / Dest=1-alpha で、既にある絵に空気を足す。
     auto &blend = pipeline.BlendState.RenderTarget[0];
     blend.BlendEnable = TRUE;
     blend.SrcBlend = blend.SrcBlendAlpha = D3D12_BLEND_ONE;
@@ -133,6 +145,7 @@ void Atmosphere::CreatePipeline()
 }
 
 
+// 定数はフレーム分＋視点2つ分を1本に持つ。反射側でも同じ空を使いたいため。
 void Atmosphere::CreateConstantBuffers()
 {
     D3D12_HEAP_PROPERTIES properties{};
@@ -157,6 +170,7 @@ void Atmosphere::CreateConstantBuffers()
 }
 
 
+// 深度や影が差し替わったら SRV を張り替える。古い深度を指したままだと霧の距離が嘘になる。
 void Atmosphere::RebindResources(ID3D12Resource *depth, ID3D12Resource *directionalShadow,
                                  ID3D12Resource *reflectionDepth)
 {
@@ -167,6 +181,7 @@ void Atmosphere::RebindResources(ID3D12Resource *depth, ID3D12Resource *directio
     m_width = static_cast<UINT>(depthDescription.Width);
     m_height = depthDescription.Height;
     m_hasDirectionalShadow = directionalShadow != nullptr;
+    // 視点ごとに深度＋影の組を持つ。反射側は反射用の深度があればそちらを使う。
     for (UINT view = 0; view < 2; ++view)
     {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -186,6 +201,7 @@ void Atmosphere::RebindResources(ID3D12Resource *depth, ID3D12Resource *directio
 }
 
 
+// サイズ変更は結び直しだけ。パイプラインまで作り直す必要はない。
 void Atmosphere::Resize(UINT width, UINT height, ID3D12Resource *depth, ID3D12Resource *directionalShadow,
                         ID3D12Resource *reflectionDepth)
 {
@@ -196,6 +212,7 @@ void Atmosphere::Resize(UINT width, UINT height, ID3D12Resource *depth, ID3D12Re
 }
 
 
+// 空も霧も切れているフレームは何も積まない。無駄な全画面パスを回さないため。
 void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv,
                         const AtmosphereFrame &frame, const D3D12_RECT *reflectionRect)
 {
@@ -205,6 +222,7 @@ void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTO
         throw std::runtime_error("Atmosphere frame index is outside its constant buffers.");
     if (frame.viewIndex >= 2)
         throw std::runtime_error("Atmosphere view index is outside its two view slots.");
+    // ここから定数を詰める。行列は転置して HLSL の並びに合わせる。
     Constants constants{};
     XMStoreFloat4x4(&constants.inverseViewProjection, XMMatrixTranspose(XMLoadFloat4x4(&frame.inverseViewProjection)));
     for (UINT cascade = 0; cascade < 3; ++cascade)
@@ -214,6 +232,7 @@ void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTO
         XMFLOAT4(frame.cameraPosition.x, frame.cameraPosition.y, frame.cameraPosition.z, frame.elapsed);
     constants.cameraForwardFar =
         XMFLOAT4(frame.cameraForward.x, frame.cameraForward.y, frame.cameraForward.z, frame.farClip);
+    // 光の向きがゼロだと正規化で壊れる。その場合は真下向きに逃がす。
     XMVECTOR lightDirection = XMLoadFloat3(&frame.lightDirection);
     if (XMVectorGetX(XMVector3LengthSq(lightDirection)) < 0.000001f)
         lightDirection = XMVectorSet(0, -1, 0, 0);
@@ -227,6 +246,7 @@ void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTO
     constants.fogColorDensity =
         XMFLOAT4(frame.fogColor.x, frame.fogColor.y, frame.fogColor.z, std::clamp(frame.fogDensity, 0.0f, 0.2f));
 
+    // 霧の設定はここで範囲に収める。極端な値が来ても画面が真っ白にならないように。
     const float fogHeightFalloff = std::max(0.0f, frame.fogHeightFalloff);
     const float fogNear = std::max(0.0001f, frame.nearClip);
     const float fogFar = std::clamp(frame.farClip, 1.0f, 100.0f);
@@ -234,6 +254,7 @@ void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTO
     constants.fogSettings = XMFLOAT4(fogHeightFalloff, fogNear, fogFar, fogSteps);
     constants.wind = XMFLOAT4(frame.wind.x, frame.wind.y, frame.wind.z, frame.viewIndex == 1 ? 1.0f : 0.0f);
     constants.cascadeFar = XMFLOAT4(frame.cascadeFar[0], frame.cascadeFar[1], frame.cascadeFar[2], 0);
+    // 影が無い／切れているときはシェーダ側にも分かるよう 0 を渡す。
     constants.shadowSettings =
         XMFLOAT4(1.0f / std::max(1u, frame.shadowMapResolution),
                  frame.shadowsEnabled && m_hasDirectionalShadow ? 1.0f : 0.0f, 0.0004f, frame.fogEnabled ? 1.0f : 0.0f);
@@ -243,6 +264,7 @@ void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTO
         XMFLOAT4(static_cast<float>(width), static_cast<float>(height), frame.skyEnabled ? 1.0f : 0.0f,
                  frame.reflectionHeight);
 
+    // 視点ごとの定数位置へ書いて、そのまま描画に使う。
     const UINT offset = frame.viewIndex * ViewConstantStride;
     std::memcpy(static_cast<std::byte *>(m_mapped[frame.frameIndex]) + offset, &constants, sizeof(constants));
     commands->SetGraphicsRootSignature(m_signature.Get());
@@ -260,9 +282,11 @@ void Atmosphere::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTO
     const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     commands->RSSetViewports(1, &viewport);
 
+    // 反射描画では描く範囲を絞る。全画面を塗ると反射先の外まで空がはみ出す。
     commands->RSSetScissorRects(1, reflectionRect ? reflectionRect : &scissor);
     commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     commands->IASetVertexBuffers(0, 0, nullptr);
     commands->IASetIndexBuffer(nullptr);
+    // 頂点バッファなしの全画面三角形1枚。空と霧にジオメトリは要らない。
     commands->DrawInstanced(3, 1, 0, 0);
 }

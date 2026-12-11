@@ -14,6 +14,9 @@
 #include <cfloat>
 #include <climits>
 
+// 素材の読み込みとGPUへの転送、森の配置と樹木LODの判定を担当する。
+// 描画そのものはRendererPasses側。ここでは「何を、どの形で置くか」を決める。
+// 素材が壊れていたら黙って変な絵を出すより、落とすか外して気づける形にする。
 using Microsoft::WRL::ComPtr;
 namespace
 {
@@ -23,6 +26,8 @@ void Check(HRESULT hr)
     if (FAILED(hr))
         throw std::runtime_error("Production GPU upload failed.");
 }
+// 環境光の値にNaNや負の輝度が混ざると、画面全体が黒や白に飛んで原因が見えなくなる。
+// 転送前に弾いて、素材側の問題だと分かるようにする。
 void ValidateHalfPayload(const std::vector<std::uint8_t> &pixels)
 {
     for (size_t i = 0; i < pixels.size(); i += 2)
@@ -46,6 +51,8 @@ D3D12_HEAP_PROPERTIES Heap(D3D12_HEAP_TYPE type)
 }
 
 
+// 水面メッシュの外形（凸包）を作る。反射を描く範囲を水面の形に絞るため。
+// 全画面に反射を描くと重いので、水がある所だけに寄せたい。
 std::vector<DirectX::XMFLOAT2> BuildWaterOutline(const AssetMesh& mesh)
 {
     std::vector<DirectX::XMFLOAT2> points;
@@ -83,6 +90,8 @@ std::vector<DirectX::XMFLOAT2> BuildWaterOutline(const AssetMesh& mesh)
     return outline;
 }
 }  
+// テクスチャを1枚ごとに転送して待つと、読み込みが待ち時間だらけになる。
+// まとめて積んで一度に流す。ただし溜めすぎるとアップロード用メモリを圧迫するので上限で区切る。
 struct Renderer::TextureUploadBatch
 {
     static constexpr UINT64 Budget = 64ull * 1024 * 1024;
@@ -116,6 +125,8 @@ struct Renderer::TextureUploadBatch
         return list.Get();
     }
 
+    // 流した後は完了まで待つ。待たずに次へ進むと、転送元のバッファを
+    // GPUが読み終わる前に手放してしまう。
     void Flush()
     {
         if (pending.empty()) return;
@@ -129,6 +140,8 @@ struct Renderer::TextureUploadBatch
     }
 };
 
+// 画像1枚分のGPUリソースを作り、全ミップを転送してシェーダーから読める状態にする。
+// sRGBはTYPELESSで確保し、読み方（ビュー側）で色空間を決められるようにする。
 ComPtr<ID3D12Resource> Renderer::UploadAssetTexture(const AssetTexture &texture, TextureUploadBatch* batch)
 {
     if (texture.mips.empty())
@@ -147,6 +160,8 @@ ComPtr<ID3D12Resource> Renderer::UploadAssetTexture(const AssetTexture &texture,
     Check(m_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &description,
                                             D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&resource)));
 
+    // GPU側の行はアライメントで水増しされる。素材の行幅と違うので、
+    // 配置情報（footprint）を聞いてから行ごとに詰め直す必要がある。
     const UINT count = static_cast<UINT>(texture.mips.size());
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(count);
     std::vector<UINT> rows(count);
@@ -158,6 +173,7 @@ ComPtr<ID3D12Resource> Renderer::UploadAssetTexture(const AssetTexture &texture,
         if (texture.mips[mip].pixels.size() != rowBytes[mip] * rows[mip])
             throw std::runtime_error("Texture mip byte count differs from format.");
 
+    // 上限を超える分は先に流す。大きなテクスチャ1枚で溜め込みが膨らむのを防ぐ。
     if (batch && batch->bytes + uploadBytes > TextureUploadBatch::Budget)
         batch->Flush();
     D3D12_RESOURCE_DESC buffer{};
@@ -205,6 +221,7 @@ ComPtr<ID3D12Resource> Renderer::UploadAssetTexture(const AssetTexture &texture,
         to.SubresourceIndex = mip;
         commands->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
+    // コピー先のままではシェーダーから読めない。転送が終わったここで用途を切り替える。
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource = resource.Get();
@@ -222,6 +239,8 @@ ComPtr<ID3D12Resource> Renderer::UploadAssetTexture(const AssetTexture &texture,
     }
     return resource;
 }
+// 本編の素材一式を読み込む入口。水面の法線、環境光、モデルとそのテクスチャの順。
+// どれか欠けても起動自体は止めず、欠けた分だけ無効にして描画側に判断させる。
 void Renderer::CreateProductionAssets()
 {
     const auto folder = ProductionAssetFolder();
@@ -242,6 +261,8 @@ void Renderer::CreateProductionAssets()
         if (!stream.read(static_cast<char *>(value), static_cast<std::streamsize>(bytes)))
             throw std::runtime_error("Truncated environment asset.");
     };
+    // 環境光（HDRパノラマ＋BRDF表）は自作フォーマットなので、ヘッダとサイズを厳しく見る。
+    // ずれたまま読むと絵が静かに壊れる。合わなければ丸ごと無効にする。
     if (std::filesystem::exists(folder / "forest.environment") && std::filesystem::exists(folder / "ggx.brdf"))
     {
         try
@@ -302,6 +323,8 @@ void Renderer::CreateProductionAssets()
         }
     }
 
+    // 同じテクスチャを何度も転送しないためのキャッシュ。
+    // キーにalphaの切り抜き値まで入れるのは、同じ画像でも切り抜き方が違えば別物だから。
     std::map<std::tuple<std::filesystem::path, size_t, float>, ComPtr<ID3D12Resource>> textureCache;
     TextureUploadBatch textureBatch{*this};
     std::string filename;
@@ -324,13 +347,18 @@ void Renderer::CreateProductionAssets()
             OutputDebugStringA(error.what());
             continue;
         }
+        // 遠景用の板（impostor）はテクスチャが1枚でも欠けると板そのものが目立つ。
+        // 壊れた板を出すくらいなら、そのモデルごと出さない。
         const bool impostor=model.mesh.name.starts_with("fir_tree_impostor_");
         bool invalidImpostor=impostor&&std::any_of(model.mesh.materials.begin(),model.mesh.materials.end(),
             [](const auto& material){return std::any_of(material.textures.begin(),material.textures.end(),
                 [](const auto& path){return path.empty();});});
 
+        // 通常のモデルは頂点を詰めた形で持つ。メモリと帯域を減らすため。
+        // 水面と板は描画側が別の頂点形式を前提にしているので詰めない。
         const bool packedVertices = !impostor && model.mesh.name != "forest_water";
         model.vertexStride = packedVertices ? sizeof(PackedTreeVertex) : sizeof(SceneVertex);
+        // 頂点数が収まるならインデックスは16bitで足りる。その分だけ転送も読みも軽い。
         constexpr std::size_t maxVerticesFor16BitIndices = static_cast<std::size_t>(UINT16_MAX) + 1;
         if (model.mesh.vertices.size() <= maxVerticesFor16BitIndices)
             model.indexFormat = DXGI_FORMAT_R16_UINT;
@@ -370,6 +398,8 @@ void Renderer::CreateProductionAssets()
                     {
                         image = LoadAssetTexture(material.textures[channel], static_cast<TextureRole>(channel),
                                                  cutoff);
+                        // 板のテクスチャは決まった並びの図鑑（アトラス）前提。
+                        // サイズが違うと切り取る位置が全部ずれるので、ここで弾く。
                         if(impostor&&(image.mips.front().width!=4096||image.mips.front().height!=2560))
                             throw std::runtime_error("Tree impostor atlas must contain 8 by 5 tiles of 512 pixels.");
                     }
@@ -397,6 +427,8 @@ void Renderer::CreateProductionAssets()
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     Check(m_device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&m_srvHeap)));
     m_productionForest = BuildProductionForest();
+    // 水の流れに効く障害物は、実際に読み込めたモデルがあるものだけ有効にする。
+    // 無い岩の周りで流れだけ曲がると不自然になる。
     m_waterObstacleMask = 0;
     for (UINT obstacle = 0; obstacle < RiverFlow::ObstacleCount; ++obstacle)
         if (std::any_of(m_productionModels.begin(), m_productionModels.end(), [&](const auto& model)
@@ -405,6 +437,8 @@ void Renderer::CreateProductionAssets()
     ConfigureTreeLods();
 }
 
+// 樹木の簡略版モデルを、本体と対応づける。
+// 名前が合うだけでは繋がない。マテリアルまで一致しないと、切り替えた瞬間に見た目が変わる。
 void Renderer::ConfigureTreeLods() {
   m_treeCoarseModels.clear();
   m_treeCachedModels.clear();
@@ -451,6 +485,7 @@ void Renderer::ConfigureTreeLods() {
         (level == 2 ? m_treeFarModels : level == 1 ? m_treeCachedModels : m_treeCoarseModels)
             .emplace(sourceIndex, coarseIndex);
     }
+  // perf_付きの軽量版も同じ考え方。見た目が同じと確認できたものだけ差し替え候補にする。
   for(UINT source=0;source<m_productionModels.size();++source)
     for(UINT reduced=0;reduced<m_productionModels.size();++reduced) {
       const auto& a=m_productionModels[source].mesh;
@@ -465,6 +500,8 @@ void Renderer::ConfigureTreeLods() {
       for(size_t slot=0;matches&&slot<a.ranges.size();++slot)matches=a.ranges[slot].material==b.ranges[slot].material;
       if(matches)m_forestReducedModels.emplace(source,reduced);
     }
+  // 板（impostor）は中心と大きさが本体と合っていないと、切り替えで木が跳ねて見える。
+  // 形とマテリアルを細かく確かめて、合うものだけ使う。
   for(char variant='a';variant<='d';++variant) {
     UINT source=UINT_MAX, replacement=UINT_MAX;
     for(UINT index=0;index<m_productionModels.size();++index) {
@@ -497,6 +534,8 @@ void Renderer::ConfigureTreeLods() {
     m_treeImpostorModels.emplace(source,replacement);
   }
 
+  // カメラの動きは撮影用に決まっている。だから木ごとの距離は毎フレーム測らず、
+  // 起動時に経路全体で測っておく。描画中は表を引くだけで済む。
   constexpr float samplesPerSecond = 60.0f;
   constexpr size_t steps = static_cast<size_t>(CinematicSequence::SceneDuration * samplesPerSecond);
   std::array<CameraState, steps + 1> cameraSamples{};
@@ -513,11 +552,14 @@ void Renderer::ConfigureTreeLods() {
 }
 
 
+// 木1本ごとに「撮影中に一番近づく距離」を先に求める。
+// 近づく木は本物のまま、ずっと遠い木だけ簡略版や板に落とすための材料。
 void Renderer::BuildForestShotDistances(std::span<const CameraState> cameraSamples,
                                         ForestShotDistances& distances, bool includeReducedProps) const {
   using namespace DirectX;
   for (const SceneObject& object : m_productionForest.objects) {
 
+    // 同じ木の部品ごとに測っても無駄なので、代表の1つだけ測る。
     if (object.assetRange != 0) continue;
     const UINT sourceModel = object.assetMesh;
     const auto impostor = m_treeImpostorModels.find(sourceModel);
@@ -561,6 +603,7 @@ void Renderer::BuildForestShotDistances(std::span<const CameraState> cameraSampl
       const float trunkX = object.world._41 - x;
       const float trunkZ = object.world._43 - z;
       trunkDistanceSquared = std::min(trunkDistanceSquared, trunkX * trunkX + trunkZ * trunkZ);
+      // 水面に映る姿も見る。直接は遠くても、反射では近くに映ることがある。
       const float reflectedHeight = 2.0f * WaterMaterial::SurfaceHeight - y;
 
       const float dx = x - std::clamp(x, minimum.x, maximum.x);
@@ -583,6 +626,8 @@ void Renderer::BuildForestShotDistances(std::span<const CameraState> cameraSampl
 }
 
 
+// この木を今どの形で描くかを決める。近い木は本物、遠い木ほど軽い形へ。
+// 解像度が上がると粗さが見えやすくなるので、切り替え距離も解像度に合わせて伸ばす。
 UINT Renderer::SelectTreeModel(const SceneObject &actor, bool geometryPass,
                                UINT shadowPass, bool reflectionPass,
                                const CameraState* freeCamera) const {
@@ -593,6 +638,7 @@ UINT Renderer::SelectTreeModel(const SceneObject &actor, bool geometryPass,
       cached != m_treeCachedModels.end() ? cached->second : actor.assetMesh;
   if (!geometryPass && !m_treeShadowLodEnabled)
     return actor.assetMesh;
+  // 自由カメラで近づいて見ている木は、撮影用の距離表で落とさない。確認作業の邪魔になる。
   if (freeCamera) {
 
     const float dx = actor.world._41 - freeCamera->position[0];
@@ -618,6 +664,8 @@ UINT Renderer::SelectTreeModel(const SceneObject &actor, bool geometryPass,
   const auto impostor = m_treeImpostorModels.find(actor.assetMesh);
   constexpr UINT directionalCascadeCount = 3;
   const bool directionalShadow = !geometryPass && shadowPass < directionalCascadeCount;
+  // 板への切り替えは、撮影中ずっと遠い木だけ。途中で近づく木を板にすると目立つ。
+  // 影は粗さが目立ちにくいので、影側だけ早めに板へ落とす。
   if (m_farTreeLodEnabled && (geometryPass || directionalShadow) && impostor != m_treeImpostorModels.end()) {
     const bool distantThroughoutShot = distance && distance->boundsMetres >= impostorDistance;
     const bool canShowImpostor = distantThroughoutShot && (!m_titlePresentation || distance->impostorClearOfCameras);
@@ -634,6 +682,7 @@ UINT Renderer::SelectTreeModel(const SceneObject &actor, bool geometryPass,
   }
   const auto reduced = m_forestReducedModels.find(actor.assetMesh);
 
+  // 軽量版はプレビュー時だけ。近い木まで落とすと画質確認の意味がなくなる。
   const bool allowsReducedMesh = m_titlePresentation
       ? distance && distance->boundsMetres >= closeDetailDistance
       : !distance || distance->trunkMetres >= closeDetailDistance || !geometryPass || reflectionPass;
@@ -657,6 +706,8 @@ UINT Renderer::SelectTreeModel(const SceneObject &actor, bool geometryPass,
   return distanceToDetail >= retainDistance ? companion->second : fullModel;
 }
 
+// 読み込んだモデルを、実際の森の配置として並べる。
+// 地形が無ければ森自体が成立しないので、空を返して描画側に任せる。
 SceneSnapshot Renderer::BuildProductionForest() const
 {
     using namespace DirectX;
@@ -719,6 +770,7 @@ SceneSnapshot Renderer::BuildProductionForest() const
         XMFLOAT4X4 matrix;
         static_assert(sizeof(matrix) == sizeof(placement.world));
         std::memcpy(&matrix, placement.world, sizeof(matrix));
+        // 配置データのままだと少し浮く木がある。地面に合わせる補正をここで足す。
         const auto grounding = std::lower_bound(std::begin(ForestGroundOffsets), std::end(ForestGroundOffsets),
             placement.stableId, [](const auto& entry, unsigned id) { return entry.stableId < id; });
         if (grounding != std::end(ForestGroundOffsets) && grounding->stableId == placement.stableId)

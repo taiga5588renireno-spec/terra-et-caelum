@@ -12,11 +12,15 @@
 #include <stdexcept>
 #include <string>
 
+// 川面の描画。問題は、川底の石が見える透明感と、木々が映る反射を両立させること。
+// 考えたのは、不透明シーンをコピーして屈折で読み、別に描いた反射を重ねる形。
+// 波は川の流れに沿わせ、岩のまわりでは流れを曲げる。計算はWater.hlsl、材料集めがここ。
 using namespace DirectX;
 using Microsoft::WRL::ComPtr;
 
 namespace
 {
+	// HDRのまま扱う。トーンマップ前の明るさを残さないと、水面の光の跳ねが潰れる。
 	constexpr DXGI_FORMAT ColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 	constexpr DXGI_FORMAT DepthFormat = DXGI_FORMAT_R32_TYPELESS;
 	constexpr DXGI_FORMAT VelocityFormat = DXGI_FORMAT_R16G16_FLOAT;
@@ -43,6 +47,7 @@ namespace
 		barrier.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
 		return barrier;
 	}
+	// コピーできる形かどうかを先に確かめる。サイズや形式が違うと、絵が壊れる前に止めたい。
 	bool CopyCompatible(ID3D12Resource* resource, UINT width, UINT height, DXGI_FORMAT format)
 	{
 		if (!resource) return false;
@@ -57,12 +62,15 @@ namespace
 }
 
 
+// 生成の順番は、パイプライン→定数→SRVの器→コピー先→借り物の登録。
+// コピー先がSRV枠の先頭2つを占めるので、器を先に用意しておく必要がある。
 WaterRenderer::WaterRenderer(ID3D12Device* device, UINT width, UINT height,
 	ID3D12Resource* reflection, ID3D12Resource* environment, ID3D12Resource* directionalShadow, ID3D12Resource* normalTexture)
 	: m_device(device), m_width(std::max(1u, width)), m_height(std::max(1u, height))
 {
 	if (!device) throw std::runtime_error("WaterRenderer needs a D3D12 device.");
 
+	// HLSL側のcbufferとずれていないかの見張り。項目を足したらここが落ちて気付ける。
 	static_assert(sizeof(Constants) == 800);
 	static_assert(offsetof(Constants, opticalSettings) == 608);
 	static_assert(offsetof(Constants, normalSettings) == 656);
@@ -84,6 +92,7 @@ WaterRenderer::WaterRenderer(ID3D12Device* device, UINT width, UINT height,
 	RebindResources(reflection, environment, directionalShadow, normalTexture);
 }
 
+// Mapしたまま終わらないよう、定数バッファの対応付けだけ外す。
 WaterRenderer::~WaterRenderer()
 {
 
@@ -100,6 +109,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE WaterRenderer::Srv(UINT index) const
 }
 
 
+// ルートシグネチャは定数1つ＋SRV表1つに絞る。渡すものが増えても表の中身で済ませたい。
 void WaterRenderer::CreatePipeline()
 {
 	D3D12_DESCRIPTOR_RANGE range{};
@@ -114,6 +124,8 @@ void WaterRenderer::CreatePipeline()
 	parameters[1].DescriptorTable = {1, &range};
 	parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+	// 画面系はClamp、繰り返す法線はWrap、影は比較サンプラ。用途で分けると端の破綻が減る。
+	// 反射や屈折で画面外を引いたときに、反対側の絵が回り込むのは避けたい。
 	D3D12_STATIC_SAMPLER_DESC samplers[3]{};
 	for (UINT index = 0; index < 2; ++index)
 	{
@@ -148,6 +160,7 @@ void WaterRenderer::CreatePipeline()
 	CheckWater(m_device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
 		IID_PPV_ARGS(&m_rootSignature)), "Create water root signature");
 
+	// シェーダのコンパイル失敗は、入口名と診断を付けて出す。直す場所をすぐ特定するため。
 	const auto path = WaterShaderPath();
 	const auto compile = [&](const char* entry, const char* profile, ComPtr<ID3DBlob>& shader)
 	{
@@ -162,6 +175,8 @@ void WaterRenderer::CreatePipeline()
 	compile("WaterVS", "vs_5_0", vertex);
 	compile("WaterPS", "ps_5_0", pixel);
 
+	// 頂点は位置だけ。水面の高さは定数で決めるので、メッシュ側に持たせない。
+	// ブレンドで誤魔化さずシェーダで合成して上書きし、深度も書く。後の処理と辻褄を合わせるため。
 	const D3D12_INPUT_ELEMENT_DESC input{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
 		D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0};
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
@@ -196,6 +211,7 @@ void WaterRenderer::CreatePipeline()
 }
 
 
+// 定数はUploadヒープにフレーム数ぶん。毎フレーム書くものは、読まれている最中の上書きを避ける。
 void WaterRenderer::CreateConstantBuffers()
 {
 	D3D12_HEAP_PROPERTIES heap{};
@@ -219,6 +235,8 @@ void WaterRenderer::CreateConstantBuffers()
 }
 
 
+// 屈折の材料になる不透明色と深度のコピー先。ここが無いと川底の石を歪めて読めない。
+// 深度も写すのは、水の厚みで吸収の強さを変えるため。浅い所は石が残り、深い所は水の色になる。
 void WaterRenderer::CreateCopyTargets()
 {
 	D3D12_HEAP_PROPERTIES heap{};
@@ -244,12 +262,15 @@ void WaterRenderer::CreateCopyTargets()
 	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Texture2D.MipLevels = 1;
+	// コピー先をt0・t1として読めるようにする。深度はR32として読む形にしておく。
 	m_device->CreateShaderResourceView(m_opaqueColor.Get(), &srv, Srv(0));
 	srv.Format = DXGI_FORMAT_R32_FLOAT;
 	m_device->CreateShaderResourceView(m_opaqueDepth.Get(), &srv, Srv(1));
 }
 
 
+// 借り物の差し替え。nullptrでも枠は埋めておき、有効かどうかはフラグでシェーダへ伝える。
+// 反射が無ければ環境光だけ、という落としどころをシェーダ側に持たせるため。
 void WaterRenderer::RebindResources(ID3D12Resource* reflection, ID3D12Resource* environment,
 	ID3D12Resource* directionalShadow, ID3D12Resource* normalTexture)
 {
@@ -281,6 +302,7 @@ void WaterRenderer::RebindResources(ID3D12Resource* reflection, ID3D12Resource* 
 	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Texture2D.MipLevels = 1;
+	// 法線テクスチャは形式を先に弾く。違う形式を黙って読むと、波の向きが静かに狂う。
 	if (normalTexture)
 	{
 		const auto description = normalTexture->GetDesc();
@@ -293,6 +315,7 @@ void WaterRenderer::RebindResources(ID3D12Resource* reflection, ID3D12Resource* 
 }
 
 
+// サイズが変わったらコピー先だけ作り直し、借り物は登録し直す。パイプラインは使い回す。
 void WaterRenderer::Resize(UINT width, UINT height, ID3D12Resource* reflection,
 	ID3D12Resource* environment, ID3D12Resource* directionalShadow, ID3D12Resource* normalTexture)
 {
@@ -305,6 +328,8 @@ void WaterRenderer::Resize(UINT width, UINT height, ID3D12Resource* reflection,
 }
 
 
+// 本番の描画。まず前提を確かめ、定数を詰め、不透明シーンを写してから水面を描く。
+// 前提が崩れたまま描くと絵の壊れ方から原因が読めないので、ここで止める。
 void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* sceneColor,
 	D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv, ID3D12Resource* depth, D3D12_CPU_DESCRIPTOR_HANDLE dsv,
 	ID3D12Resource* velocity, D3D12_CPU_DESCRIPTOR_HANDLE velocityRtv,
@@ -318,8 +343,10 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 		throw std::runtime_error("WaterRenderer needs matching single-sample HDR, depth and velocity targets after Resize.");
 	if (frame.frameIndex >= FrameCount) throw std::runtime_error("Water frame index is outside its constant buffers.");
 	if (vertices.StrideInBytes != sizeof(SceneVertex)) throw std::runtime_error("Water needs the SceneVertex buffer layout.");
+	// GPUキャプチャで水の区間を見分けるため。重いと言われたときに真っ先に切り分ける場所。
 	GpuEventScope waterEvent(commands, "Creek water: reflection and refraction");
 
+	// 行列はHLSLの並びに合わせて転置して渡す。ここを間違えると反射も屈折も全部ずれる。
 	Constants constants{};
 	const auto transpose = [](XMFLOAT4X4& destination, const XMFLOAT4X4& source)
 	{
@@ -334,6 +361,7 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 	constants.cameraPositionTime = {frame.cameraPosition.x, frame.cameraPosition.y, frame.cameraPosition.z, frame.elapsed};
 	constants.cameraRight = {frame.cameraRight.x, frame.cameraRight.y, frame.cameraRight.z, 0};
 	constants.cameraUp = {frame.cameraUp.x, frame.cameraUp.y, frame.cameraUp.z, 0};
+	// 光の向きが潰れていたら真下に落とす。NaNを流すと画面全体が壊れるので先に守る。
 	XMVECTOR direction = XMLoadFloat3(&frame.lightDirection);
 	if (XMVectorGetX(XMVector3LengthSq(direction)) < 0.000001f) direction = XMVectorSet(0, -1, 0, 0);
 	XMFLOAT3 normalized{};
@@ -343,11 +371,14 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 		std::max(0.0f, frame.environmentIntensity)};
 	constants.cascadeFar = {frame.cascadeFar[0], frame.cascadeFar[1], frame.cascadeFar[2], 0};
 	constants.viewport = {static_cast<float>(m_width), static_cast<float>(m_height), 1.0f / m_width, 1.0f / m_height};
+	// 反射・屈折・影の有効フラグは、設定と実物の有無の両方が揃ったときだけ立てる。
 	constants.surfaceSettings = {frame.surfaceHeight, std::clamp(frame.environmentMaxMip, 0.0f, m_environmentMaxMip),
 		frame.reflectionEnabled && m_hasReflection ? 1.0f : 0.0f, frame.refractionEnabled ? 1.0f : 0.0f};
 	constants.shadowSettings = {1.0f / std::max(1u, frame.shadowResolution),
 		frame.shadowsEnabled && m_hasDirectionalShadow ? 1.0f : 0.0f, 0.0004f, static_cast<float>(frame.debugView)};
 
+	// 流速は異常値を弾いてから使う。タイトルでは見せ方に合わせて別の速さへ切り替える。
+	// 波が流れに沿って進む速さが狂うと、川というより水面全体が滑って見える。
 	const float sceneFlowSpeed = std::isfinite(frame.flowSpeed)
 		? std::clamp(frame.flowSpeed, 0.0f, 2.0f)
 		: WaterMaterial::FlowSpeed;
@@ -356,18 +387,22 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 	const float reflectionTexelHeight = 1.0f / std::max(1u, m_reflectionHeight);
 	constants.resourceSettings = {m_hasEnvironment ? 1.0f : 0.0f,
 		reflectionTexelWidth, reflectionTexelHeight, flowSpeed};
+	// 水の光学まわりは材質データからそのまま渡す。調整場所を1か所に寄せるため。
+	// 吸収と散乱の釣り合いで、石が見える透明感と水らしい色のどちらに寄るかが決まる。
 	constants.opticalSettings = {WaterMaterial::Ior, WaterMaterial::F0,
 		WaterMaterial::Roughness, WaterMaterial::ReflectionDistortionMetres};
 	constants.absorptionNormal = {WaterMaterial::Absorption[0], WaterMaterial::Absorption[1], WaterMaterial::Absorption[2],
 		m_hasNormalTexture ? 1.f : 0.f};
 	constants.scatteringFoam = {WaterMaterial::Scattering[0], WaterMaterial::Scattering[1], WaterMaterial::Scattering[2],
 		frame.titlePresentation ? WaterMaterial::Title::FoamStrength : WaterMaterial::FoamStrength};
+	// 法線の強さと泡はタイトル用に差し替える。本編とタイトルで欲しい水の表情が違うため。
 	constants.normalSettings = {1.f / WaterMaterial::NormalTileMetres,
 		frame.titlePresentation ? WaterMaterial::Title::NormalStrength : WaterMaterial::NormalStrength,
 		WaterMaterial::SecondaryScale, WaterMaterial::SecondaryStrength};
 	constants.secondarySettings = {WaterMaterial::SecondaryOffset[0], WaterMaterial::SecondaryOffset[1],
 		frame.titlePresentation ? WaterMaterial::Title::SecondaryFlowRatio : WaterMaterial::SecondaryFlowRatio,
 		static_cast<float>(frame.obstacleMask & 0xFu)};
+	// 岩の位置を渡す。流れが岩を避け、後ろに尾を引くことで、川の流れが目で追えるようになる。
 	for (UINT index = 0; index < RiverFlow::MaxObstacles; ++index)
 	{
 		const auto& obstacle = RiverFlow::Obstacles[index];
@@ -377,11 +412,14 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 		RiverFlow::CutoffOuterSquared, static_cast<float>(RiverFlow::ObstacleCount)};
 	constants.wakeSettings = {RiverFlow::WakeSlopeBoost, RiverFlow::WakeFoamStrength,
 		RiverFlow::WakeLengthRadii, RiverFlow::WakeWidthGrowth};
+	// 反射の見える範囲の補正とタイトル判定。反射が画面端で切れて見えるのを避ける材料。
 	constants.reflectionViewportScale={frame.reflectionViewportScale.x,frame.reflectionViewportScale.y,
 		frame.titlePresentation ? 1.0f : 0.0f,0};
 	std::memcpy(m_mapped[frame.frameIndex], &constants, sizeof(constants));
 
 
+	// ここが要。描き終わった不透明シーンをコピーして、屈折で読める材料にする。
+	// 写し終わったら元のRTへ戻し、その上に水面を上書きする。
 	const D3D12_RESOURCE_BARRIER beforeCopy[]{
 		WaterTransition(sceneColor, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
 		WaterTransition(m_opaqueColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
@@ -391,6 +429,7 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 	commands->CopyResource(m_opaqueColor.Get(), sceneColor);
 	commands->CopyResource(m_opaqueDepth.Get(), depth);
 
+	// コピー先は読む側へ、描画先は書く側へ戻す。状態の辻褄が合わないと描画自体が通らない。
 	const D3D12_RESOURCE_BARRIER beforeDraw[]{
 		WaterTransition(sceneColor, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
 		WaterTransition(m_opaqueColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
@@ -398,6 +437,7 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 		WaterTransition(m_opaqueDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
 		WaterTransition(velocity, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET)};
 	commands->ResourceBarrier(5, beforeDraw);
+	// HDRと速度の2枚へ同時に書く。水面の動きも後段のブラーに乗せるため。
 	commands->SetGraphicsRootSignature(m_rootSignature.Get());
 	ID3D12DescriptorHeap* heaps[]{m_srvHeap.Get()};
 	commands->SetDescriptorHeaps(1, heaps);
@@ -413,6 +453,7 @@ void WaterRenderer::Render(ID3D12GraphicsCommandList* commands, ID3D12Resource* 
 	commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	commands->IASetVertexBuffers(0, 1, &vertices);
 	commands->IASetIndexBuffer(&indices);
+	// 水面メッシュを1回だけ描く。反射と屈折の合成はピクセルシェーダの中で終わらせる。
 	commands->DrawIndexedInstanced(mesh.indexCount, 1, mesh.firstIndex, 0, 0);
 
 	const D3D12_RESOURCE_BARRIER afterDraw[]{

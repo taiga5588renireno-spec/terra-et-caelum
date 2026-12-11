@@ -1,4 +1,7 @@
 ﻿#include "GpuProfiler.h"
+// 担当範囲: 描画パスごとのGPU時間を測って、結果をフレーム単位で渡すところまで。
+// 重い所を感覚で決めると外すので、どのパスが何msかを見て最適化を判断できるようにする。
+// 測れない環境でも描画は止めず、理由だけ残して無効化する方針。
 
 #include <algorithm>
 #include <cassert>
@@ -16,6 +19,8 @@ std::string Failure(const char *operation, HRESULT status)
 }
 }  
 
+// Scopeの寿命＝パスの区間。閉じ忘れで計測が壊れるのを防ぐため、
+// 終了はデストラクタ側に寄せて、呼び出し側は囲むだけで済むようにした。
 GpuProfiler::Scope::Scope(GpuProfiler *owner, ID3D12GraphicsCommandList *commands, UINT range)
     : m_owner(owner), m_commands(commands), m_range(range)
 {
@@ -27,6 +32,7 @@ GpuProfiler::Scope::~Scope()
     Close();
 }
 
+// ムーブしたら元のScopeは無効にする。二重に終了クエリを打たないため。
 GpuProfiler::Scope::Scope(Scope &&other) noexcept
     : m_owner(std::exchange(other.m_owner, nullptr)), m_commands(other.m_commands), m_range(other.m_range)
 {
@@ -45,6 +51,7 @@ GpuProfiler::Scope &GpuProfiler::Scope::operator=(Scope &&other) noexcept
     return *this;
 }
 
+// Closeを何度呼んでも安全にしておく。ムーブ代入とデストラクタの両方から来るため。
 void GpuProfiler::Scope::Close() noexcept
 {
 
@@ -56,6 +63,8 @@ void GpuProfiler::Scope::Close() noexcept
 }
 
 
+// ここで計測に必要なものを先に全部用意する。
+// 描画の途中で確保に失敗して止まるより、最初に諦めて理由を残す方が扱いやすい。
 GpuProfiler::GpuProfiler(ID3D12Device *device, ID3D12CommandQueue *queue) : m_queue(queue)
 {
     if (!device || !queue)
@@ -64,6 +73,8 @@ GpuProfiler::GpuProfiler(ID3D12Device *device, ID3D12CommandQueue *queue) : m_qu
         slot.ranges.reserve(MaxRangesPerFrame);
 
 
+// タイムスタンプが意味を持つのは描画・計算のキューだけ。
+// 違うキューで測った数字を信じるくらいなら、最初から無効にする。
     if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT &&
         queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_COMPUTE)
     {
@@ -77,6 +88,8 @@ GpuProfiler::GpuProfiler(ID3D12Device *device, ID3D12CommandQueue *queue) : m_qu
         return;
     }
 
+// クエリはフレームのスロット分まとめて確保する。
+// 前フレームの結果を読み終わる前に上書きしないための分け方。
     D3D12_QUERY_HEAP_DESC queryDesc{};
     queryDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
     queryDesc.Count = FrameCount * QueriesPerFrame;
@@ -88,6 +101,7 @@ GpuProfiler::GpuProfiler(ID3D12Device *device, ID3D12CommandQueue *queue) : m_qu
     }
     m_queries->SetName(L"FRAGMENTS GPU timestamp slots");
 
+// 結果はREADBACKに置く。GPUが書いた時刻をCPUで読むための受け皿。
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_READBACK;
     heap.CreationNodeMask = 1;
@@ -120,6 +134,7 @@ GpuProfiler::GpuProfiler(ID3D12Device *device, ID3D12CommandQueue *queue) : m_qu
 }
 
 
+// 無効化しても理由は捨てない。測れていないのに数字が出ない、で終わらせないため。
 void GpuProfiler::Disable(std::string reason)
 {
     m_available = false;
@@ -135,6 +150,8 @@ void GpuProfiler::ValidateSlot(UINT slot) const
 }
 
 
+// 別フレームのコマンドリストにクエリを混ぜると、数字の対応が全部ずれる。
+// 気づかず壊れるより、ここで止めて呼び出し側のミスだと分かるようにする。
 void GpuProfiler::ValidateCommands(ID3D12GraphicsCommandList *commands) const
 {
     if (!m_recording || !commands || commands != m_commands)
@@ -142,6 +159,8 @@ void GpuProfiler::ValidateCommands(ID3D12GraphicsCommandList *commands) const
 }
 
 
+// フレーム全体も1つの区間として測る。パス合計と全体の差が見えると、
+// 測っていない所が重いのかどうかを切り分けられる。
 void GpuProfiler::BeginFrame(ID3D12GraphicsCommandList *commands, UINT slot)
 {
     ValidateSlot(slot);
@@ -156,6 +175,7 @@ void GpuProfiler::BeginFrame(ID3D12GraphicsCommandList *commands, UINT slot)
         throw std::logic_error("GPU profiler slot must be consumed before it is reused.");
 
 
+// 前の結果を消費する前のスロット再利用は禁止。読み終わる前に潰さないため。
     frame.ranges.clear();
     frame.ranges.push_back({"Frame", false});
     frame.hasQueries = m_available;
@@ -167,6 +187,7 @@ void GpuProfiler::BeginFrame(ID3D12GraphicsCommandList *commands, UINT slot)
 }
 
 
+// パス名を付けて区間を開く。名前がない数字は後で見ても判断に使えない。
 GpuProfiler::Scope GpuProfiler::GetScope(ID3D12GraphicsCommandList *commands, std::string_view name)
 {
     ValidateCommands(commands);
@@ -178,6 +199,7 @@ GpuProfiler::Scope GpuProfiler::GetScope(ID3D12GraphicsCommandList *commands, st
     const UINT range = static_cast<UINT>(frame.ranges.size());
     frame.ranges.push_back({std::string(name), false});
 
+// クエリ番号はスロットで分ける。フレーム同士が同じ場所を取り合わないように。
     const UINT firstFrameQuery = m_activeSlot * QueriesPerFrame;
     const UINT beginQuery = firstFrameQuery + range * 2;
     if (frame.hasQueries)
@@ -186,6 +208,8 @@ GpuProfiler::Scope GpuProfiler::GetScope(ID3D12GraphicsCommandList *commands, st
 }
 
 
+// 終了側は例外を投げない。デストラクタから呼ばれるので、ここで落ちると後始末ができない。
+// 壊れた呼び出しは無視して、計測より描画を優先する。
 void GpuProfiler::EndPass(ID3D12GraphicsCommandList *commands, UINT range) noexcept
 {
     auto &frame = m_slots[m_activeSlot];
@@ -202,6 +226,8 @@ void GpuProfiler::EndPass(ID3D12GraphicsCommandList *commands, UINT range) noexc
 }
 
 
+// 閉じていないScopeが残っていたらエラーにする。
+// 区間が開いたままの数字を、それっぽく出してしまうのが一番まずい。
 void GpuProfiler::EndFrame(ID3D12GraphicsCommandList *commands)
 {
     ValidateCommands(commands);
@@ -214,6 +240,7 @@ void GpuProfiler::EndFrame(ID3D12GraphicsCommandList *commands)
         const UINT queryStart = m_activeSlot * QueriesPerFrame;
         commands->EndQuery(m_queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryStart + 1);
 
+// ここで初めて結果をREADBACKへ移す。クエリを打つだけではCPUからは読めない。
         commands->ResolveQueryData(m_queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryStart,
                                    static_cast<UINT>(frame.ranges.size()) * 2, frame.readback.Get(), 0);
     }
@@ -224,6 +251,8 @@ void GpuProfiler::EndFrame(ID3D12GraphicsCommandList *commands)
 }
 
 
+// 提出した時点のフェンスを覚えておく。
+// GPUが終わる前に読みに行くと、古い値や途中の値を掴むため。
 void GpuProfiler::MarkSubmitted(UINT slot, UINT64 fence, Metadata metadata)
 {
     ValidateSlot(slot);
@@ -240,6 +269,7 @@ void GpuProfiler::MarkSubmitted(UINT slot, UINT64 fence, Metadata metadata)
 }
 
 
+// フェンスが届いたフレームだけ結果にする。待たずに読める分だけ返すのがこの関数の役目。
 bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
 {
     ValidateSlot(slot);
@@ -252,6 +282,7 @@ bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
     result.metadata = frame.metadata;
     if (frame.hasQueries)
     {
+// 周波数は読むたびに取り直す。古い換算でmsにすると、数字の意味がずれるため。
         UINT64 frequency = 0;
         const HRESULT frequencyStatus = m_queue->GetTimestampFrequency(&frequency);
         if (FAILED(frequencyStatus) || !frequency)
@@ -272,6 +303,8 @@ bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
                 std::memcpy(ticks.data(), mapped, readRange.End);
                 const D3D12_RANGE writtenRange{0, 0};
                 frame.readback->Unmap(0, &writtenRange);
+// 終了が開始より前の区間があれば、そのフレームの数字は全部捨てる。
+// 一部だけ信じるより、測れなかったと分かる方が判断を誤らない。
                 bool valid = true;
                 for (std::size_t index = 0; index < frame.ranges.size(); ++index)
                     if (ticks[index * 2 + 1] < ticks[index * 2])
@@ -280,6 +313,8 @@ bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
                 {
                     result.gpuAvailable = true;
 
+// ここでティックをmsに直す。見る側が毎回換算しなくて済むように、
+// パスごとの時間をそのまま比べられる形で渡す。
                     const double millisecondsPerTick = 1000.0 / static_cast<double>(frequency);
                     result.gpuFrameMs = static_cast<double>(ticks[1] - ticks[0]) * millisecondsPerTick;
                     result.passes.reserve(frame.ranges.size() - 1);
@@ -309,6 +344,8 @@ bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
 }
 
 
+// 結果はフレーム番号順に並べて渡す。消費した順と描画した順がずれても、
+// 時系列として追えるようにするため。
 std::vector<GpuProfiler::Result> GpuProfiler::TakeResults()
 {
     std::vector<Result> results;

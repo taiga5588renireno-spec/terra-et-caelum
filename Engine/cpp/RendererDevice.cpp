@@ -41,6 +41,10 @@ using namespace DirectX;
 using namespace RendererDetail;
 
 
+// RendererDevice.cpp：デバイス・スワップチェーン・描画先・パイプライン・バッファの初期化担当。
+// 毎フレームのコマンド記録は RendererPasses.cpp 側。ここで作った資源がその前提になる。
+// 初期化は同期してよい代わりに、失敗したら場所が分かる形で止める。
+// 起動の土台。GPU選びを間違えると内蔵GPUで重くなって、計測も作品の評価もずれる。
 void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bool displayPacing)
 {
 #if defined(_DEBUG)
@@ -59,6 +63,7 @@ void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bo
 	Check(CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
 
 
+// 高性能GPUを優先して探す。ソフトウェアアダプタは描画用としては選ばない。
 	ComPtr<IDXGIFactory6> factory6;
 	if (SUCCEEDED(factory.As(&factory6)))
 	{
@@ -89,6 +94,7 @@ void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bo
 		}
 	}
 
+// 実GPUで作れなかった時だけWARPへ落とす。起動できないより、遅くても開ける方が切り分けやすい。
 	if (!m_device)
 	{
 		ComPtr<IDXGIAdapter> warpAdapter;
@@ -102,6 +108,7 @@ void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bo
 	queueDescription.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
 	Check(m_device->CreateCommandQueue(&queueDescription, IID_PPV_ARGS(&m_commandQueue)), "CreateCommandQueue");
 
+// 実際に選ばれたGPU名とLUIDを残す。速い遅いの話は、どのGPUで測ったかとセットでないと意味がない。
 	ComPtr<IDXGIAdapter1> selectedAdapter;
 	if (SUCCEEDED(factory->EnumAdapterByLuid(m_device->GetAdapterLuid(),IID_PPV_ARGS(&selectedAdapter))))
 	{
@@ -126,6 +133,7 @@ void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bo
 	m_profiler=std::make_unique<GpuProfiler>(m_device.Get(),m_commandQueue.Get());
 
 
+// 表示ペーシングを使う時だけ待てるスワップチェーンにする。待ち方を変えると体感の遅れも変わる。
 	DXGI_SWAP_CHAIN_DESC1 swapChainDescription{};
 	swapChainDescription.Width = width;
 	swapChainDescription.Height = height;
@@ -148,6 +156,7 @@ void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bo
 		m_presentReadyEvent.reset(m_swapChain->GetFrameLatencyWaitableObject());
 	}
 
+// RTVはバックバッファ分＋GBuffer4枚＋平面反射1枚。枚数をここで固定して、後段はオフセットで指す。
 	D3D12_DESCRIPTOR_HEAP_DESC heapDescription{};
 	heapDescription.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
 	heapDescription.NumDescriptors = FrameCount + 5;
@@ -155,6 +164,7 @@ void Renderer::CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bo
 	m_rtvStart = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
 	m_rtvDescriptorSize = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
+// フレームごとにアロケータを分ける。GPUが読んでいる最中のコマンドをCPUが書き換えないため。
 	for (auto& allocator : m_commandAllocators)
 	{
 		Check(m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -184,6 +194,7 @@ void Renderer::CreateRenderTargets()
 }
 
 
+// 深度はR32_TYPELESSで作り、DSVではD32として書く。後でライティング側から深度として読むため。
 void Renderer::CreateDepthBuffer()
 {
 
@@ -242,6 +253,7 @@ void Renderer::CreateDepthBuffer()
 }
 
 
+// GBufferは最初からシェーダ読み取り状態で作る。描く直前に描画先へ、終わったら読み取りへ戻す運用。
 void Renderer::CreateGBuffer()
 {
 	const auto heap = HeapProperties(D3D12_HEAP_TYPE_DEFAULT);
@@ -267,6 +279,7 @@ void Renderer::CreateGBuffer()
 }
 
 
+// 平面反射用の色と深度。水面に映す景色を、メインとは別のカメラで一度描くための置き場。
 void Renderer::CreateReflectionTargets()
 {
 	const auto heap = HeapProperties(D3D12_HEAP_TYPE_DEFAULT);
@@ -302,6 +315,8 @@ void Renderer::CreateReflectionTargets()
 }
 
 
+// SRVテーブルは「通常／反射」×マテリアル分を先に全部作る。描画中はテーブルの先頭をずらすだけで切り替える。
+// 川底のテクスチャだけ地形マテリアルから引く。川の見た目は地形側の素材と揃えたいため。
 void Renderer::CreateSceneDescriptorTables()
 {
 	const UINT stride = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -311,6 +326,7 @@ void Renderer::CreateSceneDescriptorTables()
 		if (model.mesh.name == "forest_terrain" && model.materials.size() >= 3)
 			riverbed = &m_productionMaterials.at(model.materials[2]);
 
+// スロット番号はシェーダ側のレジスタと対応させて固定する。GBuffer・深度・影・反射・環境を同じ並びで渡す。
 	const auto materialTableCount = 2 + 2 * m_productionMaterials.size();
 	for (UINT table = 0; table < materialTableCount; ++table) for (UINT index = 0; index < SceneSrvCount; ++index)
 	{
@@ -344,6 +360,7 @@ void Renderer::CreateSceneDescriptorTables()
 			if (index == 9 && table % 2 == 0) resource = m_reflectionColor.Get();
 		}
 		if (index >= 11) { srv.Format=DXGI_FORMAT_R8G8B8A8_UNORM; }
+// ベースカラーだけsRGBで読み、法線などはそのまま読む。ここを揃えるとライティングが静かにずれる。
 		if (table >= 2 && (index == 0 || index == 11 || index == 12))
 		{
 			const UINT channel=index == 0 ? 0 : index-10;
@@ -367,6 +384,7 @@ void Renderer::CreateSceneDescriptorTables()
 	}
 }
 
+// 品質変更は影マップを作り直すので、先にGPUを止める。古い資源を参照している空と水も張り直す。
 void Renderer::SetQuality(QualityPreset preset)
 {
 	if (preset == m_quality) return;
@@ -380,6 +398,7 @@ void Renderer::SetQuality(QualityPreset preset)
 }
 
 
+// 影は方向光カスケード・スポット・ポイントライトの6面。解像度は品質プリセットで決める。
 void Renderer::CreateShadowMaps()
 {
 	const ShadowQuality quality = GetShadowQuality(m_quality);
@@ -418,12 +437,14 @@ void Renderer::CreateShadowMaps()
 			m_device->CreateDepthStencilView(resource.Get(), &dsv, handle);
 		}
 	};
+// 作りたてはシェーダ読み取り状態。影パス側で深度書き込みへ切り替え、終わったら戻す。
 	create(m_directionalShadow, quality.mapResolution, CascadeCount, 1);
 	create(m_spotShadow, quality.mapResolution, 1, 1 + CascadeCount);
 	create(m_pointShadow, quality.pointResolution, 6, 2 + CascadeCount);
 }
 
 
+// ルートシグネチャはフレーム定数・SRVテーブル・ドロー定数の3つに絞る。描画ごとの差し替えを少なくしたい。
 void Renderer::CreatePipeline()
 {
 
@@ -443,6 +464,7 @@ void Renderer::CreatePipeline()
 	parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	parameters[2].Descriptor.ShaderRegister = 1;
 	parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+// サンプラは用途で分ける。通常は繰り返し、影は比較サンプラで範囲外を明るく、反射は端で伸びないようクランプ。
 	D3D12_STATIC_SAMPLER_DESC samplers[3]{};
 	auto& sampler = samplers[0];
 	sampler.Filter = D3D12_FILTER_ANISOTROPIC;
@@ -483,6 +505,7 @@ void Renderer::CreatePipeline()
 	Check(m_device->CreateRootSignature(0, serializedRoot->GetBufferPointer(),
 		serializedRoot->GetBufferSize(), IID_PPV_ARGS(&m_rootSignature)), "CreateRootSignature");
 
+// シェーダは厳格モードでコンパイルする。曖昧な書き方を通すと、後で別の環境でだけ壊れる。
 	const std::wstring shaderPath = ShaderPath();
 	ComPtr<ID3DBlob> vertexShader;
 	ComPtr<ID3DBlob> pixelShader;
@@ -493,6 +516,7 @@ void Renderer::CreatePipeline()
 		"GBufferMain", "ps_5_0", compileFlags, 0, &pixelShader, &errorBlob), "Compile GBuffer pixel shader");
 
 
+// 頂点にはマテリアル情報と色も持たせる。プロシージャルな形状でも見た目を頂点側で変えられるようにするため。
 	const D3D12_INPUT_ELEMENT_DESC inputElements[] =
 	{
 		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
@@ -501,6 +525,7 @@ void Renderer::CreatePipeline()
 		{ "MATERIAL", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
 		{ "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 48, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
 	};
+// ジオメトリ用はGBuffer4枚へ同時に出す。カリングなしは、裏面も見える葉や薄い形状を落とさないため。
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
 	pipeline.InputLayout = { inputElements, static_cast<UINT>(std::size(inputElements)) };
 	pipeline.pRootSignature = m_rootSignature.Get();
@@ -533,12 +558,15 @@ void Renderer::CreatePipeline()
 	pipeline.DSVFormat = DXGI_FORMAT_D32_FLOAT;
 	pipeline.SampleDesc.Count = 1;
 	Check(m_device->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&m_pipelineState)), "CreateGraphicsPipelineState");
+// 木は種類ごとにパイプラインを分ける。静的・パック済み・遠景インポスターで、頂点の持ち方が違うため。
+// 木が重くてLODを入れた結果、実測で20.17msから16.66msまで下がった。ここはその受け皿。
 	auto staticTreePipeline=pipeline;
 	Check(LoadPlaybackShader(shaderPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"VSStaticTree", "vs_5_0", compileFlags, 0, &vertexShader, &errorBlob), "Compile static tree vertex shader");
 	staticTreePipeline.VS={vertexShader->GetBufferPointer(),vertexShader->GetBufferSize()};
 	Check(m_device->CreateGraphicsPipelineState(&staticTreePipeline,IID_PPV_ARGS(&m_treeStaticPipeline)), "Create static tree pipeline");
 
+// パック済み頂点は要素を減らして転送量を下げる。木の本数が多い場面では、頂点の太さがそのまま効く。
 	const D3D12_INPUT_ELEMENT_DESC packedElements[]{
 		{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
 		{"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
@@ -554,7 +582,9 @@ void Renderer::CreatePipeline()
 		"VSStaticPackedTree","vs_5_0",compileFlags,0,&vertexShader,&errorBlob),"Compile static packed tree vertex shader");
 	packedPipeline.VS={vertexShader->GetBufferPointer(),vertexShader->GetBufferSize()};
 	Check(m_device->CreateGraphicsPipelineState(&packedPipeline,IID_PPV_ARGS(&m_treePackedStaticPipeline)),"Create static packed tree pipeline");
+// 影パスは色を出さず深度だけ書く。バイアスはアクネと影の浮きの綱引きなので、傾斜分も付ける。
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC shadowPipeline = pipeline;
+// 遠くの木は板に焼いた絵で済ませる。影側は深度バイアスを入れて、板特有の縞を抑える。
 	auto impostorPipeline = pipeline;
 	Check(LoadPlaybackShader(shaderPath.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"VSImpostor","vs_5_0",compileFlags,0,&vertexShader,&errorBlob),"Compile tree impostor VS");
@@ -588,6 +618,7 @@ void Renderer::CreatePipeline()
 		"PackedTreeShadowVS","vs_5_0",compileFlags,0,&vertexShader,&errorBlob),"Compile packed tree shadow vertex shader");
 	packedShadowPipeline.VS={vertexShader->GetBufferPointer(),vertexShader->GetBufferSize()};
 	Check(m_device->CreateGraphicsPipelineState(&packedShadowPipeline,IID_PPV_ARGS(&m_treePackedShadowPipeline)),"Create packed tree shadow pipeline");
+// 不透明な木の影は位置だけ読んでピクセルシェーダなし。切り抜きが要らない木まで同じ重さにしない。
 	Check(LoadPlaybackShader(shaderPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"OpaqueTreeShadowVS", "vs_5_0", compileFlags, 0, &vertexShader, &errorBlob), "Compile opaque tree shadow vertex shader");
 	shadowPipeline.VS = {vertexShader->GetBufferPointer(), vertexShader->GetBufferSize()};
@@ -595,6 +626,7 @@ void Renderer::CreatePipeline()
 	shadowPipeline.InputLayout={inputElements,1};  
 
 	Check(m_device->CreateGraphicsPipelineState(&shadowPipeline, IID_PPV_ARGS(&m_treeOpaqueShadowPipeline)), "Create opaque tree shadow pipeline");
+// ライティングはフルスクリーンの三角形1枚。深度テストなしで、GBufferを読むだけのパスにする。
 	Check(LoadPlaybackShader(shaderPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"VSFullScreen", "vs_5_0", compileFlags, 0, &vertexShader, &errorBlob), "Compile fullscreen vertex shader");
 	Check(LoadPlaybackShader(shaderPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
@@ -629,6 +661,7 @@ void Renderer::CreateMeshBuffers()
 }
 
 
+// アップロード用からGPU側のバッファへコピーする。初期化時だけ同期して、描画中は触らない。
 void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
 	ComPtr<ID3D12Resource>& vertexBuffer, ComPtr<ID3D12Resource>& indexBuffer, bool usePackedVertices,
 	DXGI_FORMAT indexFormat)
@@ -643,6 +676,7 @@ void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
 		packedVertices.reserve(vertices.size());
 		for (const auto& vertex : vertices) packedVertices.push_back(PackTreeVertex(vertex));
 	}
+// 頂点数が収まるメッシュは16bitインデックスにする。メモリと転送を半分にできる所はしておく。
 	const bool use16BitIndices = indexFormat == DXGI_FORMAT_R16_UINT;
 	const UINT64 vertexBytes = vertices.size() * (usePackedVertices ? sizeof(PackedTreeVertex) : sizeof(SceneVertex));
 	const UINT64 indexBytes = indices.size() * (use16BitIndices ? sizeof(std::uint16_t) : sizeof(std::uint32_t));
@@ -673,6 +707,7 @@ void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
 		std::memcpy(mapped, indices.data(), static_cast<size_t>(indexBytes));
 	indexUpload->Unmap(0, nullptr);
 
+// コピーが終わったら頂点・インデックスとして読める状態へ遷移させる。状態を曖昧なまま描画に入らない。
 	Check(m_commandAllocators[0]->Reset(), "Reset mesh upload allocator");
 	Check(m_commandList->Reset(m_commandAllocators[0].Get(), nullptr), "Reset mesh upload command list");
 	m_commandList->CopyBufferRegion(vertexBuffer.Get(), 0, vertexUpload.Get(), 0, vertexBytes);
@@ -697,6 +732,7 @@ void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
 }
 
 
+// チェッカーは素材が無くてもUVとマテリアルの割り当てを確認できるように置く。見た目の本命ではない。
 void Renderer::CreateCheckerTexture()
 {
 	std::vector<std::uint8_t> pixels(TextureWidth * TextureHeight * 4);
@@ -730,6 +766,7 @@ void Renderer::CreateCheckerTexture()
 	UINT rows = 0;
 	UINT64 rowBytes = 0;
 	UINT64 uploadBytes = 0;
+// テクスチャ転送は行ピッチの余白があるので、行ごとにコピーする。詰めて書くと絵が斜めにずれる。
 	m_device->GetCopyableFootprints(&textureDescription, 0, 1, 0, &footprint, &rows, &rowBytes, &uploadBytes);
 	const D3D12_RESOURCE_DESC uploadDescription = BufferDescription(uploadBytes);
 	const D3D12_HEAP_PROPERTIES uploadHeap = HeapProperties(D3D12_HEAP_TYPE_UPLOAD);
@@ -771,6 +808,7 @@ void Renderer::CreateCheckerTexture()
 }
 
 
+// フレーム定数はフレーム分をマップしっぱなしにする。毎フレームMapし直す手間と、GPUとの競合を避けるため。
 void Renderer::CreateFrameConstants()
 {
 	const D3D12_HEAP_PROPERTIES uploadHeap = HeapProperties(D3D12_HEAP_TYPE_UPLOAD);
@@ -789,6 +827,7 @@ void Renderer::CreateFrameConstants()
 }
 
 
+// 初期化のコピー完了を待つためだけの同期。毎フレームの描画で使うとCPUとGPUが直列になってしまう。
 void Renderer::SubmitAndWait()
 {
 

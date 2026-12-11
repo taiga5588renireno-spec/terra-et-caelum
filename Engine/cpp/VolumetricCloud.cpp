@@ -1,4 +1,8 @@
 ﻿#include "../h/PlaybackShader.h"
+// 体積雲の本体。自作 FBM＋3段階 Worley の3Dテクスチャを、シェーダ側でレイマーチする。
+// 問題はフル解像度で歩数を稼ぐと重いこと。考えは半解像度＋時間再投影で画素数を落とすこと。
+// やったことは March→Temporal→Composite の3段構成。Preview 1080p で 3.39ms（RTX 3050 Laptop 実測）。
+// このファイルはノイズ生成とパスの段取りが担当で、雲の陰影そのものは VolumetricCloud.hlsl 側。
 #include "VolumetricCloud.h"
 #include "GpuProfiler.h"
 #include <Windows.h>
@@ -36,6 +40,7 @@ D3D12_RESOURCE_DESC Buffer(UINT64 bytes)
     d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     return d;
 }
+// 状態遷移はここで一本化する。書き手と読み手の切り替えを散らすとバリア漏れが起きる。
 D3D12_RESOURCE_BARRIER Transition(ID3D12Resource *resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
 {
     D3D12_RESOURCE_BARRIER b{};
@@ -43,6 +48,7 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource *resource, D3D12_RESOURCE_STATE
     b.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
     return b;
 }
+// 格子座標から決定的な乱数を作る。同じ座標なら毎回同じ値でないと、雲の形が安定しない。
 std::uint32_t Hash(std::uint32_t v)
 {
 
@@ -53,6 +59,7 @@ std::uint32_t Hash(std::uint32_t v)
     return v ^ (v >> 16);
 }
 
+// period で座標を巻くのが肝。テクスチャの端と端がつながり、繰り返し模様に継ぎ目が出ない。
 float Random(int x, int y, int z, int period, UINT channel = 0)
 {
 
@@ -65,6 +72,7 @@ float Random(int x, int y, int z, int period, UINT channel = 0)
     const UINT random24Bits = Hash(xSeed ^ ySeed ^ zSeed ^ channelSeed) & 0xffffffu;
     return random24Bits / 16777216.0f;
 }
+// 格子の角の値を滑らかに混ぜる。直線補間だと格子の筋が見えるので smoothstep 形に寄せる。
 float ValueNoise(float x, float y, float z, int period)
 {
     const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y)),
@@ -85,6 +93,8 @@ float ValueNoise(float x, float y, float z, int period)
     }
     return mix(slices[0], slices[1], fz);
 }
+// 一番近い種点までの距離で模様を作る。これが雲のもこもこした膨らみの元になる。
+// 隣のセルまで見るのは、種点がセルの外にある場合を取りこぼさないため。
 float Worley(float x, float y, float z, int period)
 {
     const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y)),
@@ -105,6 +115,7 @@ float Worley(float x, float y, float z, int period)
 }  
 
 
+// 品質ごとの歩数。Preview は軽さ優先で、歩数を落とした分は時間方向の蓄積で補う。
 UINT VolumetricCloud::ViewSteps(QualityPreset q)
 {
 
@@ -113,6 +124,7 @@ UINT VolumetricCloud::ViewSteps(QualityPreset q)
 }
 
 
+// 定数とセグメントのサイズは固定で確認する。HLSL 側とずれたら起動時に気付きたい。
 VolumetricCloud::VolumetricCloud(ID3D12Device *device, UINT width, UINT height, ID3D12Resource *depth)
     : m_device(device), m_width(width), m_height(height)
 {
@@ -141,6 +153,7 @@ VolumetricCloud::~VolumetricCloud()
 }
 
 
+// 入力は定数1つ＋SRV 7枚に固定する。パスごとに結び直すより、テーブルを差し替える方が楽。
 void VolumetricCloud::CreatePipeline()
 {
     D3D12_DESCRIPTOR_RANGE range{};
@@ -186,6 +199,7 @@ void VolumetricCloud::CreatePipeline()
             throw std::runtime_error(errors ? static_cast<const char *>(errors->GetBufferPointer()) : entry);
     };
     compile("VSFullScreen", "vs_5_0", vertex);
+    // March / Temporal / Composite / Lightning の4パス。稲妻だけ頂点シェーダが別。
     const char *entries[]{"MarchPS", "TemporalPS", "CompositePS", "LightningPS"};
     for (UINT i = 0; i < 4; ++i)
     {
@@ -222,6 +236,8 @@ void VolumetricCloud::CreatePipeline()
 }
 
 
+// ノイズは起動時に CPU で焼いて GPU へ送る。毎フレーム生成する理由がない。
+// 大きい形（FBM）と細部（Worley 3段階）を分けることで、輪郭と質感を別々に調整できる。
 void VolumetricCloud::CreateNoise()
 {
 
@@ -237,6 +253,7 @@ void VolumetricCloud::CreateNoise()
                "Create noise upload list");
     std::array<ComPtr<ID3D12Resource>, 2> uploads;
     const auto gpu = Heap(D3D12_HEAP_TYPE_DEFAULT), cpu = Heap(D3D12_HEAP_TYPE_UPLOAD);
+    // 64^3 が大きい形、32^3 が細部。細部は繰り返し読むので解像度は低くて足りる。
     for (UINT texture = 0; texture < 2; ++texture)
     {
         const UINT size = texture ? 32 : 64;
@@ -266,6 +283,7 @@ void VolumetricCloud::CreateNoise()
                 for (UINT x = 0; x < size; ++x)
                 {
                     const float u = (x + .5f) / size, v = (y + .5f) / size, w = (z + .5f) / size;
+                    // FBM は4オクターブ。粗い形に細かい揺らぎを重ねて、雲らしい不均一さを作る。
                     float fbm = 0, amplitude = .533333f;
                     for (int octave = 0; octave < 4; ++octave)
                     {
@@ -273,6 +291,7 @@ void VolumetricCloud::CreateNoise()
                         fbm += ValueNoise(u * period, v * period, w * period, period) * amplitude;
                         amplitude *= .5f;
                     }
+                    // Worley は粗・中・細の3段階。1段階だけだと膨らみの大きさが均一に見える。
                     const float cellular = Worley(u * 4, v * 4, w * 4, 4);
                     const float medium = Worley(u * 8, v * 8, w * 8, 8);
                     const float fine = Worley(u * 16, v * 16, w * 16, 16);
@@ -281,6 +300,7 @@ void VolumetricCloud::CreateNoise()
                     const UINT64 rowOffset = sliceRow * footprint.Footprint.RowPitch;
                     auto* output = static_cast<unsigned char*>(mapped) + footprint.Offset + rowOffset + x * 4;
 
+                    // 細部テクスチャの R は3段階の合成、GBA は段階そのもの。シェーダ側で使い分けられる。
                     const float detail = cellular * .625f + medium * .25f + fine * .125f;
                     output[0] = static_cast<unsigned char>(std::clamp(texture ? detail : fbm, 0.0f, 1.0f) * 255);
                     output[1] = static_cast<unsigned char>(cellular * 255);
@@ -335,6 +355,8 @@ D3D12_CPU_DESCRIPTOR_HANDLE VolumetricCloud::Rtv(UINT index, bool metadata) cons
 }
 
 
+// 描画先は半解像度。雲は輪郭が柔らかいので、画素数を落としても見た目の損が小さい。
+// 色に加えてメタデータも持つのは、再投影で「どこから来た画素か」を追うため。
 void VolumetricCloud::CreateTargets(ID3D12Resource *depth)
 {
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -368,6 +390,7 @@ void VolumetricCloud::CreateTargets(ID3D12Resource *depth)
                        "Create cloud half-resolution image");
             m_device->CreateRenderTargetView(resource.Get(), nullptr, Rtv(i, meta != 0));
         }
+    // 入力テーブルは用途別に5組。履歴の参照先だけが違う組を用意しておく。
     for (UINT table = 0; table < 5; ++table)
     {
         const UINT history = table == 1 || table == 4 ? 2 : 1;
@@ -394,6 +417,7 @@ void VolumetricCloud::CreateTargets(ID3D12Resource *depth)
             m_device->CreateShaderResourceView(resources[input], &srv, handle);
         }
     }
+    // 作り直した直後の履歴は信用しない。古い絵を混ぜると残像になる。
     m_historyValid = false;
     m_history = 0;
 }
@@ -407,12 +431,14 @@ void VolumetricCloud::Resize(UINT width, UINT height, ID3D12Resource *depth)
 }
 
 
+// 1フレームの段取り。まず履歴が使えるか判定し、定数を詰めて3パスを積む。
 void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESCRIPTOR_HANDLE hdr,
                              const CloudFrame &frame, GpuProfiler *profiler)
 {
     if (frame.frameIndex >= m_constants.size())
         throw std::runtime_error("Invalid cloud constant frame.");
 
+    // 前フレームとの差を見る。時間が跳んだ／カメラが飛んだら、再投影の前提が崩れる。
     const float elapsedSincePreviousFrame = frame.elapsed - m_previous.elapsed;
     const XMVECTOR cameraDisplacement = XMLoadFloat3(&frame.cameraPosition) - XMLoadFloat3(&m_previous.cameraPosition);
     const float cameraTravelMetres = XMVectorGetX(XMVector3Length(cameraDisplacement));
@@ -426,6 +452,7 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
                close(a.z, b.z, absolute, relative);
     };
 
+    // 雲の形や光が大きく変わったら履歴を捨てる。古い見た目を引きずる方が目立つ。
     const bool sameField = close(frame.bottom, m_previous.bottom, .1f) && close(frame.top, m_previous.top, .12f) &&
                            close(frame.recoveryCrownHeight, m_previous.recoveryCrownHeight, .12f) &&
                            close(frame.coverage, m_previous.coverage, .005f) &&
@@ -441,8 +468,10 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
     const bool cameraMovedContinuously = elapsedSincePreviousFrame >= 0.0f &&
                                          elapsedSincePreviousFrame <= .25f && cameraTravelMetres < 8.0f;
     const bool neitherFrameHasFlash = frame.flash < .005f && m_previous.flash < .005f;
+    // 履歴を使う条件は全部そろったときだけ。閃光のフレームも混ぜると光が尾を引くので外す。
     const bool history = m_historyValid && frame.temporalEnabled && m_previous.temporalEnabled && sameField &&
                          samePlaybackPosition && cameraMovedContinuously && neitherFrameHasFlash;
+    // 定数を詰める。履歴が使えないときは前フレーム行列に今の行列を入れ、再投影を実質無効にする。
     Constants c{};
     XMStoreFloat4x4(&c.inverseViewProjection, XMMatrixTranspose(XMLoadFloat4x4(&frame.inverseViewProjection)));
     XMStoreFloat4x4(&c.viewProjection, XMMatrixTranspose(XMLoadFloat4x4(&frame.viewProjection)));
@@ -458,6 +487,7 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
                           frame.lightRadiance.z, std::clamp(frame.coverage, .05f, .9f)};
     const float deckTop = std::max(frame.bottom + 1.0f, frame.top);
 
+    // レイの最大長に上限を付ける。遠くまで歩いても雲は薄く、歩数の無駄になる。
     constexpr float maximumRayLengthMetres = 400.0f;
     const float jitterFrame = std::floor(frame.elapsed * 60.0f);
     const float jitterIndex = std::fmod(jitterFrame, 64.0f);
@@ -471,6 +501,7 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
                  : frame.quality == QualityPreset::High  ? 3.0f
                                                          : 4.0f,
                  std::clamp(frame.storm, 0.0f, 1.0f), frame.hazeEnabled ? 1.0f : 0.0f};
+    // 履歴の重みは 0.85。強すぎると残像、弱すぎると半解像度の粗さが残る、その中間。
     c.temporal = {history ? 1.0f : 0.0f, .85f, deckTop, frame.recoveryCrownHeight};
     c.lightningPositionFlash = {frame.lightningPosition.x, frame.lightningPosition.y, frame.lightningPosition.z, frame.flash};
     c.lightningSettings = {frame.boltIntensity, 0.0f, frame.violetLightning ? 1.0f : 0.0f, 0.0f};
@@ -485,6 +516,7 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
     commands->IASetVertexBuffers(0, 0, nullptr);
     commands->IASetIndexBuffer(nullptr);
 
+    // 半解像度パス共通の段取り。バリア→描画→バリア戻しを1か所に閉じ込める。
     auto volumePass = [&](UINT pipeline, UINT table, UINT output) {
         D3D12_RESOURCE_BARRIER begin[]{Transition(m_color[output].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                                                   D3D12_RESOURCE_STATE_RENDER_TARGET),
@@ -505,12 +537,14 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
         commands->ResourceBarrier(2, begin);
     };
     {
+        // まず今フレームの雲を半解像度で描く。ここが一番重いので計測も分ける。
         auto timing = profiler ? profiler->GetScope(commands, "Cloud.March") : GpuProfiler::Scope{};
         volumePass(0, 0, 0);
     }
     {
         auto timing = profiler ? profiler->GetScope(commands, "Cloud.Temporal") : GpuProfiler::Scope{};
 
+        // 次に前フレームと混ぜて履歴を更新する。書き先は前回と交互に替える。
         const UINT nextHistory = 1 + m_history;
         volumePass(1, nextHistory, nextHistory);
     }
@@ -520,11 +554,13 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
     commands->RSSetScissorRects(1, &scissor);
     commands->OMSetRenderTargets(1, &hdr, FALSE, nullptr);
     {
+        // 最後にフル解像度の HDR へ重ねる。雲の柔らかさで半解像度との境目は目立たない。
         auto timing = profiler ? profiler->GetScope(commands, "Cloud.Composite") : GpuProfiler::Scope{};
         commands->SetPipelineState(m_pipeline[2].Get());
         commands->SetGraphicsRootDescriptorTable(1, Table(3 + m_history));
         commands->DrawInstanced(3, 1, 0, 0);
     }
+    // 稲妻は雲の後に加算する。雲の中の光として見せたいので、合成より後がいい。
     if (frame.lightning.count && frame.boltIntensity > .001f)
     {
         auto boltTiming = profiler ? profiler->GetScope(commands, "Cloud.Lightning") : GpuProfiler::Scope{};

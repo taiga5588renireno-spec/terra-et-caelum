@@ -12,6 +12,12 @@
 - **木の LOD**：見た目の物量を減らさずに軽くし、フレーム時間を 20.17ms から 16.66ms へ短縮
 - **GPU 計測**：パスごとの GPU 時間を測り、数字を見て最適化する仕組みを内蔵
 
+## まず読んでほしいソース
+
+1. [VolumetricCloud.cpp](Engine/cpp/VolumetricCloud.cpp) — 雲の密度生成とレイマーチング。半解像度＋時間再投影で 3.39ms まで落とした所
+2. [WaterRenderer.cpp](Engine/cpp/WaterRenderer.cpp) — 川底の石と水面に映る木々を同時に見せる、水の屈折と反射
+3. [GpuProfiler.cpp](Engine/cpp/GpuProfiler.cpp) — 描画パスごとの GPU 時間を測って、数字で最適化を決める仕組み
+
 ## 触ってみる
 
 ビルドしなくても動かせる実行ファイルは、[Releases](../../releases) の zip にあります。

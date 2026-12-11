@@ -33,6 +33,9 @@
 #include <vector>
 #include <array>
 #include <utility>
+// 起動からタイトル、本編再生までの入口。
+// 描画や音そのものは持たず、どの画面をいつ出すかをここで決める。
+// 計測・撮影・自己テストも同じ入口から分岐させる。
 
 namespace
 {
@@ -68,6 +71,8 @@ namespace
 	HWND g_performanceWindow = nullptr;
 	std::vector<double> g_gpuHistory;
 	std::uint64_t g_performanceFrame = 0;
+	// タイトルは森林を長く見せて、雲海と嵐を短く挟む。
+	// 川辺の静けさから広がり、緊張感へ移って、また森林に戻る約48秒の巡り。
 	constexpr UINT PlaybackRate = 60;
 	unsigned g_displayModeRevision = 0;
 	constexpr double TitleForestSeconds = 36.0;
@@ -78,6 +83,8 @@ namespace
 
 	constexpr double MeasuredTitleSeconds = TitleLoopSeconds + 2.0;
 
+	// 重い場面を目で追えるよう、GPU時間を別窓に小さく出す。
+	// 本編の画面には混ぜたくないので、計測表示はここに閉じ込める。
 	LRESULT CALLBACK PerformanceWindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		switch (message)
@@ -155,6 +162,7 @@ namespace
 		return DefWindowProcW(window, message, wParam, lParam);
 	}
 
+	// 性能窓は必要なときだけ開く。閉じたら計測も止めて、通常再生に戻す。
 	void TogglePerformanceWindow(HWND owner)
 	{
 
@@ -181,6 +189,7 @@ namespace
 	std::uint64_t g_profileCaptionFirstFrame = 0;
 	void ReportApplicationError(const std::exception& error);
 
+	// プレビューだけ描画を抑える。窓の大きさと内部解像度を分けて、重さで見た目確認が止まらないようにする。
 	std::pair<UINT, UINT> PlaybackRenderSize(UINT width, UINT height)
 	{
 		constexpr UINT previewWidth = 1920;
@@ -195,6 +204,7 @@ namespace
 			std::max(1u, static_cast<UINT>(height * scale))};
 	}
 
+	// タイトルは枠なしで見せたい。ただし戻すときに元の窓へ帰れるよう、位置とスタイルを先に覚える。
 	void SetBorderlessOutput(HWND window, bool enabled)
 	{
 		if (g_borderlessOutput == enabled) return;
@@ -228,6 +238,7 @@ namespace
 		++g_displayModeRevision;
 	}
 
+	// 再生のリズムを守る担当。描画が速くても遅くても、映像の進み方がばらつかないようにする。
 	class InteractiveFramePacer final
 	{
 	public:
@@ -369,6 +380,7 @@ namespace
 		double m_presentQueueWaitMs = 0.0;
 	};
 
+	// 素材の場所は実行ファイル基準で探す。起動するフォルダに左右されると、配った先で音だけ消える。
 	std::filesystem::path AudioFolder()
 	{
 
@@ -412,6 +424,7 @@ namespace
 		return std::wstring(absolutePath, absoluteLength);
 	}
 
+	// 氷の場面を1コマずつ書き出す。実時間で再生せず、時刻を固定して進めるので、重くても欠けずに残せる。
 	void RunIceExport(const std::filesystem::path& requestedFolder, unsigned frameCount,
 		QualityPreset quality, bool transitionsEnabled)
 	{
@@ -515,6 +528,7 @@ namespace
 		}
 	}
 
+	// 窓の題名に状態を出す。画面を汚さずに、今どこを再生していて何が重いか分かるようにする。
 	void UpdateWindowCaption(HWND window, const SequenceFrame& frame)
 	{
 
@@ -575,6 +589,7 @@ namespace
 		SetWindowTextW(window, caption.str().c_str());
 	}
 
+	// 一時停止中だけ自由カメラで見回せる。再生に戻るときは元のカメラへ帰すので、映像の流れを壊さない。
 	void ReleaseCameraInput(HWND window)
 	{
 
@@ -619,6 +634,7 @@ namespace
 	}
 
 
+	// 場面の切り替えは急に切らず、黒へ沈めてつなぐ。
 	float EvaluateSmoothFade(double seconds, double begin, double end)
 	{
 
@@ -629,6 +645,8 @@ namespace
 	}
 
 
+	// タイトルの中身はここで組む。森林→雲海→嵐→森林と巡らせ、本編の素材をそのまま見せる。
+	// 別に映像を用意するのではなく、実際の描画で作品の空気を知ってもらうため。
 	SequenceFrame EvaluateTitleFrame(double seconds)
 	{
 		SequenceFrame frame = g_sequence.CurrentFrame();
@@ -681,6 +699,7 @@ namespace
 		return frame;
 	}
 
+	// 終わったあとの再生は、時刻もカメラも最初へ戻してから始める。
 	void ReplayFilm(HWND window)
 	{
 
@@ -702,6 +721,7 @@ namespace
 	}
 
 
+	// 編集に入るときはタイトルを抜けて本編側へ寄せる。見ていた森林の続きから触れるようにする。
 	void OpenSceneEditor(HWND window)
 	{
 		if (g_sceneMap.IsOpen()) return;
@@ -733,6 +753,7 @@ namespace
 		UpdateCameraMode(window);
 	}
 
+	// 入力の受け口。タイトル中はEnterで本編へ、それ以外は再生操作と確認用キーに分ける。
 	LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		switch (message)
@@ -944,6 +965,7 @@ namespace
 		return DefWindowProcW(window, message, wParam, lParam);
 	}
 
+	// 操作が壊れていないか、実際にキーを送って確かめる。見た目だけ合っていても、止める・戻すが効かなければ作品にならない。
 	void RunMenuSelfTest(HWND window, const std::filesystem::path& evidenceFolder)
 	{
 
@@ -1048,6 +1070,7 @@ namespace
 		if (IsWindow(window)) throw std::runtime_error("The visible Exit button did not close the window.");
 	}
 
+	// 起動で落ちたら理由を残す。何も出ずに閉じるのが一番直しにくい。
 	void ReportApplicationError(const std::exception& error)
 	{
 
@@ -1058,6 +1081,7 @@ namespace
 	}
 }
 
+// 引数で起動の仕方を選ぶ。何も付けなければタイトル、付けた場合は撮影や計測など確認用に回す。
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
 
@@ -1121,6 +1145,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 	std::filesystem::path bgmPath;
 	std::wistringstream arguments(commandLine ? commandLine : L"");
 	std::wstring option;
+	// 確認用の指定をここで全部読む。本編の再生条件と混ざらないよう、入口で振り分ける。
 	while (arguments >> option)
 	{
 		if (option == L"--export-submission") exportSubmission = true;
@@ -1312,6 +1337,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 	const bool profileEnabled = !profile.csvPath.empty();
 	const bool noArguments = !commandLine ||
 		std::wstring_view(commandLine).find_first_not_of(L" \t") == std::wstring_view::npos;
+	// 無指定起動はタイトルから。最初に見せたいのは設定画面ではなく、森林の空気。
 	g_titleMode = explicitTitle || noArguments || profile.includesTitle || exportSubmission;
 	if (explicitTitle && (explicitCinematic || forestOnly || profile.livePlayback ||
 		legacyTestOrCaptureSeen || captureStateCheck || forestPreviewSelfTest ||
@@ -1367,6 +1393,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		}
 	}
 	if (captureStateCheck && (!captureCustom || gpuCapture)) return 2;
+	// 人が触らない起動かどうかを先に決める。撮影や計測で窓や音が勝手に出ないようにするため。
 	const bool runVisualSelfTest = renderSelfTest || cloudSelfTest || iceSelfTest ||
 		forestPreviewSelfTest || waterFlowSelfTest;
 	const bool runInputSelfTest = menuSelfTest || mapSelfTest;
@@ -1395,6 +1422,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		catch(const std::exception& error) {g_unattended=true;ReportApplicationError(error);return 1;}
 	}
 
+	// 窓を作る。タイトルでは題名も消して、絵だけが残る形にする。
 	WNDCLASSEXW windowClass{};
 	windowClass.cbSize = sizeof(windowClass);
 	windowClass.style = CS_HREDRAW | CS_VREDRAW;
@@ -1442,6 +1470,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		if (g_titleMode && !g_unattended && !windowed) SetBorderlessOutput(window, true);
 		RECT client{};
 		GetClientRect(window, &client);
+		// 描画と音をここで立ち上げる。メニューや計測は、通常再生のときだけ付ける。
 		const bool showCinematicMenu = menuSelfTest || (!g_titleMode && !g_unattended && !forestOnly && !gpuCapture &&
 			!debugGBuffer && !shadowDemo && !postDemo && !assetDemo && waterView == 0);
 		const auto [clientWidth, clientHeight] = PlaybackRenderSize(
@@ -1522,6 +1551,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			return 0;
 		}
 
+		// 提出用にタイトルから本編まで通して書き出す。普段の再生と同じ絵を、決まった時刻で残す。
 		if (exportSubmission)
 		{
 
@@ -1566,6 +1596,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			UnregisterClassW(WindowClassName, instance);
 			return 0;
 		}
+		// 自己テストはここで終わらせて帰る。通常の再生ループへ混ぜない。
 		if (iceExport)
 		{
 			RunIceExport(iceExportFolder, iceExportFrames, quality, transitionEnabled);
@@ -1668,6 +1699,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			UnregisterClassW(WindowClassName, instance);
 			return 0;
 		}
+		// ここから通常再生。タイトルで待つか、本編を進めるかを毎フレーム決める。
 		ShowWindow(window, g_unattended ? SW_HIDE : profile.fullFilm ? SW_SHOWNORMAL : showCommand);
 		if (profile.fullFilm && !profile.hiddenFullFilm)
 		{
@@ -1709,6 +1741,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			profileProgress->Publish(phase, completed, total);
 			loopWork.previousProgressPublishMs += Milliseconds(LoopClock::now() - begin).count();
 		};
+		// メインループ。入力を捌くか、1フレーム進めて描くか、どちらかだけやる。
 		while (message.message != WM_QUIT)
 		{
 			if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
@@ -1731,6 +1764,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 				const float deltaSeconds = std::chrono::duration<float>(now - previousFrameTime).count();
 				previousFrameTime = now;
 				const bool firstMeasuredFrame = profile.fullFilm && profilingActive && measuredCompleted == 0;
+				// タイトル中は巡りを進め、Enterが来たら黒へ落としてから本編を始める。急に切り替えない。
 				if (g_titleMode)
 				{
 					const bool measureMovingTitle = profile.includesTitle && profilingActive && !firstMeasuredFrame;
@@ -1759,6 +1793,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 					g_sequence.Update(fixedBenchmarkTime ? 0.0f : timelineStep);
 				}
 				SequenceFrame frame = g_titleMode ? EvaluateTitleFrame(titleSeconds) : g_sequence.CurrentFrame();
+				// 本編が終わったらタイトルへ戻す。見終わったあとも、もう一度森林から入れるようにする。
 				if (returnToTitle && !g_editorMode && frame.stage == CinematicStage::End)
 				{
 
@@ -1777,6 +1812,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 						1.0f - EvaluateSmoothFade(frame.elapsed, 0.0, 0.75);
 					frame.postProcess.blackBlend = std::max(frame.postProcess.blackBlend, fade);
 				}
+				// 音と絵には同じ時刻の状態を渡す。ずれたまま進むと、場面と音が合わなくなる。
 				g_audio->Update(frame);
 				const double cpuUpdateMs = std::chrono::duration<double, std::milli>(
 					std::chrono::steady_clock::now() - now).count();
@@ -1804,6 +1840,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 				else g_renderer->Render(frame, UpdateInspectionCamera(deltaSeconds));
 				if (gpuCapture) EndGpuCapture(window);
 				const auto afterRender = measureLoopWork ? LoopClock::now() : LoopClock::time_point{};
+				// 計測中は結果を集め切ってから終える。途中で切ると、重い場面ほど記録から漏れる。
 				if (profileEnabled)
 				{
 					if (profilingActive)
@@ -1862,6 +1899,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 					previousCaptionTime = now;
 				}
 				if (measureLoopWork) loopWork.previousAfterRenderMs = Milliseconds(LoopClock::now() - afterRender).count();
+				// 描画の切り替えを順に試す。設定を変えた直後に壊れないかを見るため。
 				if (renderSelfTest)
 				{
 					g_renderer->ValidateGpu();
@@ -1909,6 +1947,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 				}
 				if (capture)
 				{
+				// 撮影は1枚撮って終わる。確認用の起動を通常再生に残さない。
 					const std::wstring capturePath = PortfolioCapturePath();
 					g_renderer->CaptureFrameToPng(capturePath.c_str());
 					PostQuitMessage(0);

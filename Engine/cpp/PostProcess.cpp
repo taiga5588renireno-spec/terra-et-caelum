@@ -8,15 +8,20 @@
 #include <stdexcept>
 #include <string>
 
+// 最終画作りの担当。HDRで描いた絵に、動きのぼけ・被写界深度・ブルームを乗せて出力へ落とす。
+// 問題は、明るい水面の光や木漏れ日を潰さず、映像らしい柔らかさにすること。
+// 各効果はフルスクリーンのパスを繋ぐ形にして、切ればその段だけ素通りできるようにした。
 using Microsoft::WRL::ComPtr;
 
 namespace
 {
+	// 失敗したら操作名付きで止める。どのパスの生成で落ちたか分からないと直しようがない。
 	void CheckPost(HRESULT result, const char* operation)
 	{
 		if (FAILED(result)) throw std::runtime_error(std::string(operation) + " failed.");
 	}
 
+	// シェーダは実行ファイルの隣から読む。起動場所に依存させないため。
 	std::wstring PostShaderPath()
 	{
 		wchar_t path[MAX_PATH]{};
@@ -37,6 +42,7 @@ namespace
 }
 
 
+// パイプラインを先に作り、次に中間ターゲットを用意する。深度と速度は外のものを借りる。
 PostProcess::PostProcess(ID3D12Device* device, UINT width, UINT height,
 	ID3D12Resource* depth, ID3D12Resource* velocity, ID3D12Resource* overlayAtlas)
 	: m_device(device), m_overlayAtlas(overlayAtlas), m_width(width), m_height(height)
@@ -46,6 +52,7 @@ PostProcess::PostProcess(ID3D12Device* device, UINT width, UINT height,
 }
 
 
+// 中間ターゲットの書き先の住所計算。番号の意味はRender側の流れと対応している。
 D3D12_CPU_DESCRIPTOR_HANDLE PostProcess::Rtv(UINT index) const
 {
 	auto handle = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -54,6 +61,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE PostProcess::Rtv(UINT index) const
 }
 
 
+// 入力の組み合わせ表の住所計算。パスごとに表を切り替えるだけで入力を差し替える。
 D3D12_GPU_DESCRIPTOR_HANDLE PostProcess::Table(UINT index) const
 {
 	auto handle = m_srvHeap->GetGPUDescriptorHandleForHeapStart();
@@ -62,9 +70,11 @@ D3D12_GPU_DESCRIPTOR_HANDLE PostProcess::Table(UINT index) const
 }
 
 
+// シーンはまず0番へHDRで描く。ポストはその絵を材料に加工していく。
 D3D12_CPU_DESCRIPTOR_HANDLE PostProcess::SceneColorRtv() const { return Rtv(0); }
 
 
+// 定数は32bit定数で直接渡し、入力テクスチャは表で渡す。小さい値のためにバッファを増やさない。
 void PostProcess::CreatePipeline()
 {
 	D3D12_ROOT_PARAMETER parameters[2]{};
@@ -78,6 +88,7 @@ void PostProcess::CreatePipeline()
 	parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 	parameters[1].DescriptorTable = {1, &range};
 	parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	// 画面系のサンプラはClamp。端で反対側の絵が回り込むと、ぼかしの縁が汚れる。
 	D3D12_STATIC_SAMPLER_DESC sampler{};
 	sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
 	sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -100,6 +111,8 @@ void PostProcess::CreatePipeline()
 			entry, profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, &blob, &errors);
 		if (FAILED(result)) throw std::runtime_error(errors ? static_cast<const char*>(errors->GetBufferPointer()) : entry);
 	};
+	// 頂点は全パス共通のフルスクリーン。ピクセル側だけ7種作って使い分ける。
+	// 並びはShader列挙と対応するので、順番を変えたら両方合わせる。
 	compile("VSFullScreen", "vs_5_0", vertex);
 	constexpr std::array<const char*, 7> entries{"MotionPS", "DofPS", "ExtractPS", "DownsamplePS", "BlurPS", "UpsamplePS", "CompositePS"};
 	for (UINT index = 0; index < entries.size(); ++index)
@@ -122,6 +135,7 @@ void PostProcess::CreatePipeline()
 		pipeline.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
 		pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		pipeline.NumRenderTargets = 1;
+		// 最後の合成だけ表示用形式へ落とす。途中はHDRのまま保ち、明るさの情報を捨てない。
 		pipeline.RTVFormats[0] = index == static_cast<UINT>(Shader::Composite)
 			? DXGI_FORMAT_R8G8B8A8_UNORM : ColorFormat;
 		pipeline.SampleDesc.Count = 1;
@@ -130,6 +144,7 @@ void PostProcess::CreatePipeline()
 }
 
 
+// 中間ターゲットと入力表を用意する。実行中に張り替えない形にして、流れを固定する。
 void PostProcess::CreateTargets(ID3D12Resource* depth, ID3D12Resource* velocity)
 {
 	D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -148,6 +163,8 @@ void PostProcess::CreateTargets(ID3D12Resource* depth, ID3D12Resource* velocity)
 	for (UINT index = 0; index < TargetCount; ++index)
 	{
 
+		// 先頭3枚は原寸、以降はブルーム用に段階的に小さくする。
+		// 大きくぼかすほど小さい絵で足りるので、原寸で何度もぼかす無駄を避ける。
 		const bool fullResolution = index < 3;
 		const UINT divisor = fullResolution ? 1u : 1u << ((index - 3) / 2 + 1);
 		D3D12_RESOURCE_DESC desc{};
@@ -166,6 +183,8 @@ void PostProcess::CreateTargets(ID3D12Resource* depth, ID3D12Resource* velocity)
 		m_device->CreateRenderTargetView(m_targets[index].Get(), nullptr, Rtv(index));
 	}
 
+	// 各パスが読む2枚の組み合わせを先に登録しておく。Render側は表番号を選ぶだけになる。
+	// ブルームの縮小・ぼかし・拡大合成まで、入力の繋がりはこの表が正になる。
 	constexpr std::array<std::array<UINT, 2>, TableCount> sources{{
 		{{0,0}},  
 		{{1,1}},  
@@ -186,6 +205,7 @@ void PostProcess::CreateTargets(ID3D12Resource* depth, ID3D12Resource* velocity)
 			m_targets[sources[table][1]].Get(), depth, velocity, m_overlayAtlas.Get()};
 		for (UINT input = 0; input < DescriptorsPerTable; ++input)
 		{
+			// 深度はR32、オーバーレイは通常の色として読む。形式の取り違えは静かに絵を壊すので固定する。
 			D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 			srv.Format = input == 2 ? DXGI_FORMAT_R32_FLOAT :
 				input >= 4 ? DXGI_FORMAT_R8G8B8A8_UNORM : resources[input]->GetDesc().Format;
@@ -200,6 +220,7 @@ void PostProcess::CreateTargets(ID3D12Resource* depth, ID3D12Resource* velocity)
 }
 
 
+// サイズ変更では中間ターゲットだけ作り直す。パイプラインは解像度に依存しない。
 void PostProcess::Resize(UINT width, UINT height, ID3D12Resource* depth, ID3D12Resource* velocity)
 {
 
@@ -210,6 +231,8 @@ void PostProcess::Resize(UINT width, UINT height, ID3D12Resource* depth, ID3D12R
 }
 
 
+// 1パス分の共通処理。入力のテクセル幅を渡し、書き先の大きさでフルスクリーンを描く。
+// 描き終わったら読む側の状態へ戻し、次のパスがそのまま材料にできるようにする。
 void PostProcess::Draw(ID3D12GraphicsCommandList* commands, Shader shader, UINT table,
 	UINT source, UINT destination, Constants constants)
 {
@@ -219,6 +242,7 @@ void PostProcess::Draw(ID3D12GraphicsCommandList* commands, Shader shader, UINT 
 	constants.sampling[1] = 1.0f / static_cast<float>(sourceDesc.Height);
 	const auto outputDesc = m_targets[destination]->GetDesc();
 
+	// 書き先だけ状態を切り替える。入力側は読む状態のまま触らない。
 	const auto begin = PostTransition(m_targets[destination].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 	commands->ResourceBarrier(1, &begin);
 	const auto output = Rtv(destination);
@@ -236,6 +260,8 @@ void PostProcess::Draw(ID3D12GraphicsCommandList* commands, Shader shader, UINT 
 }
 
 
+// 最終合成だけは外の出力へ直接書く。ここで露出や色味を決めて表示用へ落とす。
+// 出力の状態管理は呼び出し側の責任なので、ここではバリアを張らない。
 void PostProcess::Composite(ID3D12GraphicsCommandList* commands, UINT table,
 	D3D12_CPU_DESCRIPTOR_HANDLE output, Constants constants)
 {
@@ -254,10 +280,13 @@ void PostProcess::Composite(ID3D12GraphicsCommandList* commands, UINT table,
 }
 
 
+// 流れは、モーション→被写界深度→ブルーム→最終合成。効果を切るとその段を飛ばす。
+// 順番を固定するのは、ぼけの重なり方で絵の印象が変わるため。比べながら決めた並びを守る。
 void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPTOR_HANDLE output,
 	const PostProcessSettings& settings)
 {
 
+	// 設定をシェーダ用に詰める。切った効果は強さを0にして、シェーダ側でも効かないようにする。
 	Constants constants;
 	constants.grading = {settings.exposureEv, settings.bloomEnabled ? settings.bloomStrength : 0.0f, settings.saturation, settings.vignette};
 	constants.lens = {settings.focusDistance, settings.aperture, settings.nearClip, settings.farClip};
@@ -268,6 +297,7 @@ void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPT
 	ID3D12DescriptorHeap* heaps[]{m_srvHeap.Get()};
 	commands->SetDescriptorHeaps(1, heaps);
 	commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	// デバッグ表示は加工を全部飛ばして出す。材料そのものを見たいときに加工が邪魔になるため。
 	if (settings.debugGBuffer)
 	{
 		Composite(commands, 18, output, constants);
@@ -275,7 +305,9 @@ void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPT
 	}
 
 
+	// まず速度で動きのぼけを付ける。水面も速度を書いているので、川だけ浮いて見えない。
 	Draw(commands, Shader::Motion, 0, 0, 1, constants);
+	// 被写界深度は横・縦の2回に分ける。結果は1番へ戻して、後段の入力を変えずに済ませる。
 	if (settings.dofEnabled && settings.maxDofRadiusPixels > 0.0f)
 	{
 		constants.sampling[2] = 1; constants.sampling[3] = 0;
@@ -283,9 +315,12 @@ void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPT
 		constants.sampling[2] = 0; constants.sampling[3] = 1;
 		Draw(commands, Shader::Dof, 20, 2, 1, constants);
 	}
+	// ブルームは明るい所だけ抜き、小さくしながらぼかし、大きい順に重ね戻す。
+	// 水面の光の跳ねや木漏れ日が、にじんで映像らしくなるのはこの段の仕事。
 	if (settings.bloomEnabled)
 	{
 
+		// 抜き出しは原寸ではなく縮小側へ入れる。細かい明点がチラつくのを抑えるため。
 		Draw(commands, Shader::Extract, 2, 1, 3, constants);
 		for (UINT level = 0; level < BloomLevels; ++level)
 		{
@@ -301,6 +336,7 @@ void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPT
 			constants.sampling[3] = 1;
 			Draw(commands, Shader::Blur, downsampleTable + 2, horizontalBlurTarget, bloomTarget, constants);
 		}
+		// 小さい段から順に拡大して重ねる。にじみの広がりを段階で作るための戻し方。
 		for (UINT step = 0; step < BloomLevels - 1; ++step)
 		{
 			const UINT level = BloomLevels - 2 - step;
@@ -309,7 +345,10 @@ void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPT
 			Draw(commands, Shader::Upsample, 14 + step, source, combinedBloomTarget, constants);
 		}
 	}
+	// 黒・白への寄せとオーバーレイは最後に効かせる。場面転換の見え方をここで決める。
+	// オーバーレイが無いときは不透明度を0に落とし、読めない材料を混ぜない。
 	constants.sampling[2] = std::clamp(settings.blackBlend, 0.0f, 1.0f);
 	constants.sampling[3] = m_overlayAtlas ? std::clamp(settings.overlayOpacity, 0.0f, 1.0f) : 0.0f;
+	// ブルームの有無で入力表を切り替える。切ったときに古いブルームが残らないようにするため。
 	Composite(commands, settings.bloomEnabled ? 17 : 19, output, constants);
 }

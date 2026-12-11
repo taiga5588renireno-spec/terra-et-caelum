@@ -42,6 +42,9 @@ using namespace RendererDetail;
 #include "RendererFrameContext.h"
 
 
+// RendererPasses.cpp：毎フレームのコマンド記録担当。影・反射・メイン・空・水・雲などを順に積む。
+// 資源を作るのは RendererDevice.cpp 側。ここでは作り直さず、状態遷移と描画の絞り込みに集中する。
+// 重い所は、描く前に落とす／状態変更を減らす／計測できるようにする、の3つで対処している。
 Renderer::DrawBindings Renderer::BindScenePipelineState()
 {
 
@@ -69,6 +72,7 @@ Renderer::DrawBindings Renderer::BindScenePipelineState()
 }
 
 
+// 影を描いても受け手に届かない物は、影マップに入れる意味がない。反射は開口部、影は受け手の範囲で切る。
 bool Renderer::DrawBoundsReachReceiver(const SceneBounds& bounds, FXMMATRIX world,
 	const RenderContext& context, ScenePass pass, UINT shadowPass) const
 {
@@ -83,6 +87,7 @@ bool Renderer::DrawBoundsReachReceiver(const SceneBounds& bounds, FXMMATRIX worl
 }
 
 
+// 描く前に見える物だけへ絞る。記録側を単純にして、落とした数も数えられるようにするため。
 void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderContext& context,
 	const PreparedScene& prepared, ScenePass pass, UINT shadowPass, RenderDrawStats& statistics)
 {
@@ -94,9 +99,11 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 	for (const auto& object : prepared.activeScene->objects)
 	{
 
+// 川の水面は通常ジオメトリでは描かない。水専用パスで屈折と反射を付けて描くため。
 		if(object.mesh==PrimitiveMesh::Imported&&m_productionModels[object.assetMesh].mesh.name=="forest_water")continue;
 		if (!geometryPass && !object.castsShadow) continue;
 
+// Previewでは遠いカスケードの葉の影を省く。近景の影は残して、遠景の細かい影から先に削る判断。
 		if(!geometryPass&&shadowPass>0&&shadowPass<3&&m_quality==QualityPreset::Preview&&
 			object.mesh==PrimitiveMesh::Imported&&m_treeLodEnabled&&m_treeShadowLodEnabled&&
 			m_productionModels[object.assetMesh].mesh.name.starts_with("forest_foliage_"))continue;
@@ -104,9 +111,11 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 		const bool trailObject = object.mesh == PrimitiveMesh::IceTrail;
 		const bool importedObject = object.mesh == PrimitiveMesh::Imported;
 
+// 木は距離とパスでモデルを選ぶ。木LOD全体の実測は20.17msから16.66msで、ここが切り替えの入口。
 		UINT modelIndex = importedObject && context.forestScene && !m_movedForestRanges.contains(object.stableId)
 			? SelectTreeModel(object, geometryPass, shadowPass, reflectionPass, context.freeCamera) : object.assetMesh;
 		bool impostor=importedObject&&m_productionModels.at(modelIndex).mesh.name.starts_with("fir_tree_impostor_");
+// インポスターに近づいたら実物へ戻す。板の絵は遠くでは効くが、近くでは嘘がばれる。
 		if(impostor&&geometryPass) {
 			const auto& bounds=m_productionModels[modelIndex].mesh.bounds;
 			const auto center=XMVectorSet((bounds.minimum.x+bounds.maximum.x)*.5f,
@@ -134,6 +143,7 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 			const XMMATRIX world = XMLoadFloat4x4(&object.world);
 			const XMMATRIX clip = world * passViewProjection;
 
+// 視錐台の外と、影の受け手に届かない物を落とす。tested／culledを数えて、絞り込みが効いているか見る。
 			if(m_sceneCullingEnabled && !SceneVisibility::IntersectsClipVolume(bounds.minimum, bounds.maximum, clip))
 			{
 				++statistics.culled;
@@ -153,6 +163,7 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 		if (trailObject && prepared.trail.indices.empty()) continue;
 		visibleDraws.push_back({&object, modelIndex, rangeIndex, nearestDepth, cutout,impostor});
 	}
+// 不透明を手前から描いて早期深度を効かせ、切り抜きは後ろへ回す。同深度はID順にして毎回同じ並びにする。
 	if (context.forestScene && m_frontToBackEnabled)
 		std::stable_sort(visibleDraws.begin(), visibleDraws.end(), [](const VisibleDraw& a, const VisibleDraw& b)
 		{
@@ -165,6 +176,7 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 }
 
 
+// 絞り込み済みの描画を実際に積む所。CPU時間は可視判定と記録で分けて測る。
 void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderContext& context,
 	const PreparedScene& prepared, DrawBindings& bindings, ScenePass pass, UINT shadowPass)
 {
@@ -192,6 +204,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 		const bool trailObject = object.mesh == PrimitiveMesh::IceTrail;
 		const bool forestObject = object.mesh == PrimitiveMesh::ForestBatch;
 		const bool importedObject = object.mesh == PrimitiveMesh::Imported;
+// ドロー定数の置き場が尽きたら止める。上書きして静かに絵を壊すより、原因が分かる方がいい。
 		if (bindings.nextDrawSlot >= DrawSlotCount) throw std::runtime_error("Per-frame draw constant arena is full.");
 		const UINT offset = DrawArenaOffset + bindings.nextDrawSlot++ * DrawConstantStride;
 		auto* draw = reinterpret_cast<DrawConstants*>(static_cast<std::byte*>(m_mappedFrameConstants[m_frameIndex]) + offset);
@@ -199,6 +212,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 		const XMMATRIX currentTransform = world * passViewProjection;
 		XMStoreFloat4x4(&draw->world, XMMatrixTranspose(world));
 		XMStoreFloat4x4(&draw->worldViewProjection, XMMatrixTranspose(currentTransform));
+// 前フレームの変換も渡すのはモーション系のため。履歴が使えない場面では今の変換で代用する。
 		if (geometryPass && !reflectionPass)
 		{
 
@@ -244,6 +258,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 			const float importedSurface = material.cutout ? 8.0f : 7.0f;
 			const float surfaceCode = riverTerrain ? 10.0f : (scannedIce ? 9.0f : importedSurface);
 			draw->surface = {surfaceCode, 1, 1, 0};
+// インポスターは見る方向からアトラスのタイルと端数を作る。端数があると、角度の切り替わりが急にならない。
 			if(impostor) {
 				const auto& lo=model.mesh.bounds.minimum; const auto& hi=model.mesh.bounds.maximum;
 				draw->impostorCenterRadius={(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f,(hi.x-lo.x)*.5f};
@@ -267,6 +282,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 				const float azimuthTile = std::floor(azimuthView);
 				const float elevationTile = std::min(std::floor(elevationView), 3.0f);
 				draw->impostorAtlas = {azimuthTile, elevationTile, azimuthView - azimuthTile, elevationView - elevationTile};
+// 元の木の外接範囲からUVを切り取る。板いっぱいに伸ばすと、木の太さと影の形が合わなくなる。
 				XMFLOAT4 crop{FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX};
 				const auto& source=m_productionModels.at(object.assetMesh).mesh.bounds;
 				for(UINT corner=0;corner<8;++corner) {
@@ -295,6 +311,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 				tableIndex=2+materialId*2+(reflectionPass?1:0);
 			}
 		}
+// テーブル・パイプライン・バッファは変わった時だけ差し替える。同じ状態の再設定は記録の無駄になる。
 		if (tableIndex != activeTable)
 		{
 			auto table = bindings.firstTable;
@@ -302,6 +319,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 			m_commandList->SetGraphicsRootDescriptorTable(1, table);
 			activeTable = tableIndex;
 		}
+// パイプラインは頂点形式とパスで選ぶ。静的な不透明木は影でも軽い方へ寄せる。
 		ID3D12PipelineState* pipeline = nullptr;
 		if (impostor)
 			pipeline = geometryPass ? m_treeImpostorPipeline.Get() : m_treeImpostorShadowPipeline.Get();
@@ -372,6 +390,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 			}
 			m_commandList->DrawIndexedInstanced(range.indexCount, 1, range.firstIndex, 0, 0);
 		};
+// 大きなメッシュはチャンク単位でも切る。見えるチャンクが続く間は1ドローにまとめて、細切れにしない。
 		if ((geometryPass || shadowPass < CascadeCount) && context.forestScene && m_sceneCullingEnabled && model &&
 			!model->mesh.ranges[rangeIndex].chunks.empty())
 		{
@@ -403,6 +422,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 }
 
 
+// 影マップは描く前に深度書き込みへ、終わったら読み取りへ戻す。状態の戻し忘れが一番分かりにくい壊れ方をする。
 void Renderer::RecordShadowPass(const RenderContext& context, const PreparedScene& prepared, DrawBindings& bindings)
 {
 	GpuEventScope shadowEvent(m_commandList.Get(),"Shadow maps");
@@ -453,6 +473,7 @@ void Renderer::RecordShadowPass(const RenderContext& context, const PreparedScen
 }
 
 
+// 空と霧はメインと反射で共通化する。反射側は鏡像カメラから見た空になるよう、行列を差し替える。
 void Renderer::RecordAtmospherePass(const SequenceFrame& frame, const RenderContext& context, bool reflected,
 	D3D12_CPU_DESCRIPTOR_HANDLE output)
 {
@@ -474,6 +495,7 @@ void Renderer::RecordAtmospherePass(const SequenceFrame& frame, const RenderCont
 		const float skyCoverage = std::clamp(cloudEntry, 0.0f, 1.0f);
 		atmosphere.highCloudCoverage = skyCoverage * (1.0f - 0.75f * context.weather.storm);
 	}
+// 嵐では空そのものを暗くする。雲だけ暗くしても、晴れた空が残って天気がつながらない。
 	if (context.cloudScene && context.weather.storm > 0.0f)
 	{
 		const float skyScale = 1.0f - 0.82f * context.weather.storm;
@@ -486,6 +508,7 @@ void Renderer::RecordAtmospherePass(const SequenceFrame& frame, const RenderCont
 		atmosphere.lightIntensity *= context.weather.sunlight;
 	}
 	atmosphere.cascadeFar=CascadeFar; atmosphere.wind={.35f,0,.18f}; atmosphere.elapsed=frame.elapsed;
+// タイトル表示では霧を薄くして光も少し落とす。作品の顔になる画面なので、通常再生と条件を分ける。
 	atmosphere.fogDensity=m_titlePresentation ? .004f : .006f;
 	atmosphere.fogColor={.54f,.61f,.60f};
 	if (m_titlePresentation) atmosphere.lightIntensity *= .85f;
@@ -499,6 +522,7 @@ void Renderer::RecordAtmospherePass(const SequenceFrame& frame, const RenderCont
 }
 
 
+// メインと平面反射は同じ遅延描画を使い回す。違うのはカメラ・描画先・解像度だけに寄せる。
 void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContext& context,
 	const PreparedScene& prepared, DrawBindings& bindings, bool reflectionPass, bool geometryOnly)
 {
@@ -535,6 +559,7 @@ void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContex
 		gHandles[index].ptr += (FrameCount+index)*m_rtvDescriptorSize;
 	}
 
+// GBufferは描く前に描画先へ切り替え、ジオメトリが終わったら読み取りへ戻してライティングで使う。
 	m_commandList->ResourceBarrier(4,gBarriers.data());
 	auto dsv = m_dsvHandle;
 	if (reflectionPass)
@@ -574,6 +599,7 @@ void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContex
 		output.ptr += (FrameCount+4)*m_rtvDescriptorSize;
 	}
 	m_commandList->OMSetRenderTargets(1,&output,FALSE,nullptr);
+// ライティングはフルスクリーン1枚。反射の時は水面に映る範囲だけへシザーを絞る。
 	auto lightingTiming=MeasureGpuPass(reflectionPass?"Reflection lighting":"Main lighting");
 	m_commandList->ClearRenderTargetView(output, frame.style.clearColor.data(), 0, nullptr);
 	m_commandList->SetPipelineState(m_lightingPipeline.Get());
@@ -581,6 +607,7 @@ void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContex
 	if (reflectionPass) m_commandList->RSSetScissorRects(1, &context.reflectionColorRect);
 	m_commandList->DrawInstanced(3,1,0,0);
 	lightingTiming=GpuProfiler::Scope{};
+// 反射側にも空と霧を入れてから、色と深度の状態を戻す。戻し忘れると次の水パスで読めなくなる。
 	if (reflectionPass)
 	{
 
@@ -599,6 +626,7 @@ void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContex
 }
 
 
+// 水は反射・屈折・影・環境をまとめて受ける専用パス。川の見た目はここで決まる。
 void Renderer::RecordWaterPass(const SequenceFrame& frame, const RenderContext& context, const SceneObject& waterObject)
 {
 	GpuEventScope waterEvent(m_commandList.Get(),"Water optics");
@@ -623,6 +651,7 @@ void Renderer::RecordWaterPass(const SequenceFrame& frame, const RenderContext& 
 	water.titlePresentation = m_titlePresentation;
 	water.surfaceHeight=WaterMaterial::SurfaceHeight;
 	water.obstacleMask=m_waterObstacleMask;
+// レイアウトで動かした障害物は流れのマスクから外す。見た目の位置と水の避け方がずれると嘘っぽくなる。
 	if (m_sceneLayout && m_sceneLayout->HasOverrides(CinematicStage::Forest))
 	{
 		for (unsigned index = 0; index < RiverFlow::ObstacleCount; ++index)
@@ -651,6 +680,7 @@ void Renderer::RecordWaterPass(const SequenceFrame& frame, const RenderContext& 
 }
 
 
+// 雲海はレイマーチングで描く一番重い所。Preview 1080pで3.39ms（RTX 3050 Laptop）が今の実測。
 void Renderer::RecordCloudPass(const SequenceFrame& frame, const RenderContext& context)
 {
 	GpuEventScope cloudEvent(m_commandList.Get(),"Volumetric cloud");
@@ -669,6 +699,7 @@ void Renderer::RecordCloudPass(const SequenceFrame& frame, const RenderContext& 
 	if (m_sceneLayout)
 	{
 
+// 雲の配置は晴れ→嵐→回復で補間する。場面の切り替わりで雲が跳ぶと、一気に作り物に見える。
 		const float cloudToStorm = AtmosphericWeather::Ramp(frame.elapsed, 52.0f, 56.0f);
 		const float stormToClearing = AtmosphericWeather::Ramp(frame.elapsed, 70.0f, 74.0f);
 		const auto clear = m_sceneLayout->Offset(CinematicStage::Cloud, SceneLayout::CloudFieldId);
@@ -712,6 +743,7 @@ void Renderer::RecordCloudPass(const SequenceFrame& frame, const RenderContext& 
 	cloud.elapsed=frame.elapsed;
 	cloud.frameIndex=m_frameIndex;
 	cloud.historyRevision=frame.historyRevision;
+// フリーカメラでは時間方向の履歴を使わない。カメラが跳ぶと、前フレームの雲が残像になるため。
 	cloud.temporalEnabled=!context.freeCamera;
 	cloud.quality=m_quality;
 	m_cloud->Render(m_commandList.Get(),context.hdrRtv,cloud,m_profilerEnabled?m_profiler.get():nullptr);
@@ -769,6 +801,7 @@ void Renderer::RecordParticlePass(const SequenceFrame& frame, const RenderContex
 		particles.lightRadiance.x *= context.weather.sunlight;
 		particles.lightRadiance.y *= context.weather.sunlight;
 		particles.lightRadiance.z *= context.weather.sunlight;
+// 雨は稲光で明るくする。空だけ光って雨粒が暗いと、光源の位置が合って見えない。
 		particles.lightRadiance.x += .72f * context.lightning.flash;
 		particles.lightRadiance.y += .84f * context.lightning.flash;
 		particles.lightRadiance.z += 1.12f * context.lightning.flash;
@@ -781,6 +814,7 @@ void Renderer::RecordParticlePass(const SequenceFrame& frame, const RenderContex
 }
 
 
+// 最後にHDRから表示用へ変換する。露出やブルームなど、場面ごとの絵作りはここへ集める。
 void Renderer::RecordPostProcessPass(const SequenceFrame& frame, const RenderContext& context,
 	D3D12_CPU_DESCRIPTOR_HANDLE output)
 {
@@ -814,6 +848,7 @@ void Renderer::RecordPostProcessPass(const SequenceFrame& frame, const RenderCon
 	post.farClip = FarClip;
 	post.bloomEnabled = m_bloomEnabled;
 
+// 被写界深度は雲の場面とフリーカメラでは切る。雲海の広がりをぼかすと、見せたい所が消えるため。
 	post.dofEnabled = m_dofEnabled && !context.cloudScene && !context.freeCamera;
 	post.motionEnabled = m_motionEnabled && !context.freeCamera;
 	post.debugGBuffer = m_debugView;
@@ -823,6 +858,7 @@ void Renderer::RecordPostProcessPass(const SequenceFrame& frame, const RenderCon
 		m_postProcess->Render(m_commandList.Get(), output, post);
 	}
 
+// 深度を深度書き込みへ戻して次フレームへ渡す。パスの終わりで状態を揃えるのが約束。
 	const auto depthBarrier = TransitionBarrier(m_depthBuffer.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
 		D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	m_commandList->ResourceBarrier(1, &depthBarrier);

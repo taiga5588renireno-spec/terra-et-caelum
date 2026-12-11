@@ -1,4 +1,7 @@
 ﻿#include "../h/PlaybackShader.h"
+// 1フレームの流れを決める場所。影・反射・本編・水・空/雲・ポストの順序と、
+// その前段のシーン確定・カメラ確定・定数詰めを受け持つ。
+// 個別のパスの記録やデバイス生成はRendererPasses / RendererDevice側にある。
 #include "Renderer.h"
 #include "RiverFlowData.h"
 #include "PostProcess.h"
@@ -55,6 +58,7 @@ namespace
 			? XMVectorSet(0, 0, 1, 0) : XMVectorSet(0, 1, 0, 0);
 	}
 
+// 影の範囲はカメラの見える範囲から作る。シーン全体を覆うと解像度が薄まって影がぼやける。
 	XMMATRIX CascadeProjection(FXMMATRIX view, float fovRadians, float aspect,
 		float nearDistance, float farDistance, FXMVECTOR lightDirection, UINT resolution, const SceneBounds& bounds)
 	{
@@ -73,6 +77,7 @@ namespace
 		float radius = 0;
 		for (auto corner : corners) radius = std::max(radius, XMVectorGetX(XMVector3Length(corner - center)));
 
+// 半径が毎フレーム微妙に変わると影の密度が揺れる。少し粗い刻みに丸めて安定させる。
 		radius = std::ceil(radius * 16.0f) / 16.0f;
 		const XMVECTOR boundsMin = XMLoadFloat3(&bounds.minimum);
 		const XMVECTOR boundsMax = XMLoadFloat3(&bounds.maximum);
@@ -99,6 +104,7 @@ namespace
 		XMMATRIX projection = XMMatrixOrthographicOffCenterLH(-radius, radius, -radius, radius,
 			std::max(0.1f, minZ - 10.0f), maxZ + 10.0f);
 
+// カメラが少し動くたび影が泳ぐのが問題だった。原点をシャドウマップのテクセルに吸着させる。
 		const XMVECTOR origin = XMVector3TransformCoord(XMVectorZero(), lightView * projection);
 		XMFLOAT4X4 snapped{};
 		XMStoreFloat4x4(&snapped, projection);
@@ -114,6 +120,7 @@ namespace
 
 }
 
+// 生成順は依存順。後段のパスが前段の資源を掴むので、ここを入れ替えない。
 Renderer::Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu,
 	bool titlePresentation, bool displayPacing)
 	: m_width(width), m_height(height)
@@ -132,6 +139,7 @@ Renderer::Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu,
 	CreateSceneDescriptorTables();
 	CreateFrameConstants();
 
+// メニュー画像が無くても映像自体は出したい。読めなければメニュー無しで続行する。
 	ComPtr<ID3D12Resource> overlayAtlas;
 	if (titlePresentation || showCinematicMenu)
 	{
@@ -158,6 +166,7 @@ Renderer::Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu,
 	m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
 }
 
+// 破棄前にGPUの完了を待つ。まだ読んでいる資源を先に消すのが一番危ない。
 Renderer::~Renderer()
 {
 	try
@@ -206,6 +215,7 @@ namespace
 
 }
 
+// 記録の開始手続きはここに集める。アロケータの再利用はフェンス待ち済みが前提。
 D3D12_RESOURCE_BARRIER Renderer::BeginFrameRecording(ID3D12PipelineState* initialPipeline)
 {
 
@@ -227,6 +237,8 @@ D3D12_CPU_DESCRIPTOR_HANDLE Renderer::BackBufferRtv() const
 }
 
 
+// 本編の入口。まず前回このスロットを使ったGPU処理の完了を待ち、待ち時間も計測に残す。
+// 待ちが長いのか記録が長いのか分からないと、直す場所を間違える。
 void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 {
 	using Clock = std::chrono::steady_clock;
@@ -249,6 +261,8 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 	m_previousFreeCamera = usingFreeCamera;
 
 
+// 白で画面が完全に覆われている間は、本編を描いても見えない。
+// その時間を森林カットの事前描画に回し、見えるのは白だけを出す。
 	const bool opaqueWhiteTransition = frame.postProcess.whiteBlend >= 1.0f && frame.postProcess.blackBlend == 0.0f;
 	const bool canPresentWhite = !usingFreeCamera && m_transitionEnabled &&
 		!m_debugView && m_waterDebugView == 0;
@@ -270,6 +284,7 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 		return;
 	}
 
+// ここから通常経路。シーン→カメラ→定数の順に確定してから記録に入る。
 	PreparedScene prepared;
 	PrepareScene(frame, technicalDemo, context, prepared);
 	PrepareView(frame, prepared, technicalDemo, cameraModeChanged, context);
@@ -280,6 +295,7 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 	auto bindings = BindScenePipelineState();
 	m_visibleDraws.reserve(prepared.activeScene->objects.size());
 
+// パスの順序は依存で決まる。影と反射を先に作り、本編・水・空の順に重ねる。
 	if (m_shadowsEnabled) RecordShadowPass(context, prepared, bindings);
 
 	if (context.renderReflection) RecordDeferredView(frame, context, prepared, bindings, true);
@@ -291,6 +307,8 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 		auto atmosphereTiming = MeasureGpuPass("Atmosphere");
 		RecordAtmospherePass(frame, context, false, context.hdrRtv);
 	}
+// 雲はレイマーチングで重くなりやすい。Preview 1080pで3.39ms（RTX 3050 Laptop）まで
+// 落とした上で、雲のある場面でだけ呼ぶ。デバッグ表示中は邪魔なので止める。
 	if (context.cloudScene && !m_debugView) RecordCloudPass(frame, context);
 	const bool rainParticles = context.cloudScene && context.weather.rain > 0.0f;
 	if ((prepared.activeScene->iceScene || context.forestScene || rainParticles) && m_particlesEnabled && !m_debugView)
@@ -304,6 +322,7 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 }
 
 
+// 白遷移の裏で森林を先に描く。色は要らないのでジオメトリだけ流して初回の重さを前倒しする。
 void Renderer::RecordForestCutWarmup(const SequenceFrame& frame, float aspectRatio)
 {
 	SequenceFrame forest = frame;
@@ -329,6 +348,8 @@ void Renderer::RecordForestCutWarmup(const SequenceFrame& frame, float aspectRat
 }
 
 
+// 描く対象を1つに決める場所。本番森林・通常評価・アセット確認で出所が違うため、
+// ここで吸収して後段はactiveSceneだけ見ればよい形にする。
 void Renderer::PrepareScene(const SequenceFrame& frame, bool technicalDemo, RenderContext& context, PreparedScene& prepared)
 {
 	auto& localScene = prepared.localScene;
@@ -338,6 +359,7 @@ void Renderer::PrepareScene(const SequenceFrame& frame, bool technicalDemo, Rend
 
 	auto& iceModelIndex = prepared.iceModelIndex;
 	iceModelIndex = static_cast<UINT>(m_productionModels.size());
+// ICEの床だけ実素材に差し替える。シーン側の配置は変えず、モデル参照だけ付け替える。
 	if(localScene.iceScene&&!technicalDemo&&!m_assetDemo)
 	{
 		for(UINT index=0;index<m_productionModels.size();++index)
@@ -353,6 +375,7 @@ void Renderer::PrepareScene(const SequenceFrame& frame, bool technicalDemo, Rend
 				}
 	}
 
+// 素材確認用に全部並べる。LOD用の派生モデルまで並べると確認にならないので除外する。
 	if (m_assetDemo && !m_productionModels.empty())
 	{
 		localScene.objects.clear(); localScene.iceScene=false;
@@ -381,6 +404,7 @@ void Renderer::PrepareScene(const SequenceFrame& frame, bool technicalDemo, Rend
 		localScene.casterBounds={{-15,-2,-10},{15,20,20}};
 	}
 
+// 配置が編集されたら前フレームの履歴は捨てる。動いた物の残像を残さないため。
 	if (m_sceneLayout && m_layoutRevision != m_sceneLayout->Revision())
 	{
 		m_layoutRevision = m_sceneLayout->Revision();
@@ -416,6 +440,7 @@ void Renderer::PrepareScene(const SequenceFrame& frame, bool technicalDemo, Rend
 	context.weather = AtmosphericWeather::Evaluate(frame.elapsed);
 	context.lightning = context.cloudScene ? LightningEvents::Evaluate(frame.elapsed) : LightningEvents::State{};
 
+// 水面オブジェクトは名前で1つだけ拾う。見つからなければ水パス自体を描かない。
 	if (context.forestScene && !m_assetDemo)
 	{
 		for (const auto& object : scene.objects)
@@ -430,6 +455,7 @@ void Renderer::PrepareScene(const SequenceFrame& frame, bool technicalDemo, Rend
 	context.drawWater = prepared.waterObject && m_waterEnabled && !m_debugView;
 
 
+// 氷の軌跡は毎フレーム形が変わる。専用アリーナに直接書き、容量超過は黙って切らずに落とす。
 	auto& trail = prepared.trail;
 	if (scene.iceScene && m_iceTrailEnabled) trail = BuildIceTrail(frame.stageTime);
 	if (trail.vertices.size() > MaxIceTrailVertices || trail.indices.size() > MaxIceTrailIndices)
@@ -443,6 +469,7 @@ void Renderer::PrepareScene(const SequenceFrame& frame, bool technicalDemo, Rend
 }
 
 
+// カメラと反射の条件を確定させる。反射は水か氷が見える時だけ描く。常時描くと倍払いになる。
 void Renderer::PrepareView(const SequenceFrame& frame, const PreparedScene& prepared, bool technicalDemo,
 	bool cameraModeChanged, RenderContext& context)
 {
@@ -463,9 +490,11 @@ void Renderer::PrepareView(const SequenceFrame& frame, const PreparedScene& prep
 	context.cameraWorld = XMMatrixInverse(nullptr, context.view);
 
 
+// 反射は歪んで見える分、解像度を落としても気付きにくい。Previewでは半分にして稼ぐ。
 	const bool halfResolutionReflection = context.useProductionForest && m_quality == QualityPreset::Preview;
 	context.reflectionWidth = halfResolutionReflection ? std::max(1u, (m_width + 1) / 2) : m_width;
 	context.reflectionHeightPixels = halfResolutionReflection ? std::max(1u, (m_height + 1) / 2) : m_height;
+// 川が画面外なら反射も水も要らない。描く前に矩形で判定して丸ごと省く。
 	if (context.drawWater && m_sceneCullingEnabled)
 	{
 
@@ -480,6 +509,7 @@ void Renderer::PrepareView(const SequenceFrame& frame, const PreparedScene& prep
 	context.mirror = XMMatrixReflect(XMVectorSet(0, 1, 0, -context.reflectionHeight));
 	context.reflectionViewProjection = context.mirror * context.view * context.projection;
 	PrepareReflectionAperture(context);
+// 前フレーム参照は同じカットで時間も連続している時だけ。条件が1つでも外れたら捨てる。
 	const float historyDelta = frame.elapsed - m_previousElapsed;
 	const bool sameShot = frame.stage == m_previousStage && frame.historyRevision == m_previousHistoryRevision;
 	const bool validHistoryInterval = historyDelta >= 0.0f && historyDelta <= 0.25f;
@@ -489,6 +519,8 @@ void Renderer::PrepareView(const SequenceFrame& frame, const PreparedScene& prep
 }
 
 
+// 川に映る範囲だけ反射を描きたい。ただし水面の歪みと接触AOで端が欠ける問題がある。
+// だから輪郭を少し広げた平面と矩形の両方を作り、欠けずに範囲を絞る。
 void Renderer::PrepareReflectionAperture(RenderContext& context)
 {
 	const D3D12_RECT fullView{0, 0, static_cast<LONG>(context.reflectionWidth),
@@ -501,6 +533,7 @@ void Renderer::PrepareReflectionAperture(RenderContext& context)
 	if (XMVectorGetY(eye) >= surfaceHeight - .05f) return;
 
 
+// 余白はフィルタ分とAOの半径分。ここを削ると反射の縁に継ぎ目が出る。
 	constexpr float filterPaddingPixels = 3.0f;
 	constexpr float contactAoRadiusPixels = 48.0f;
 	const float paddingPixels = filterPaddingPixels + (m_contactAoEnabled ? contactAoRadiusPixels : 0.0f);
@@ -601,6 +634,7 @@ void Renderer::PrepareReflectionAperture(RenderContext& context)
 }
 
 
+// シェーダへ渡す値はここで全部詰める。パス側で定数を触らせると食い違いの元になる。
 void Renderer::FillFrameConstants(const SequenceFrame& frame, const SceneSnapshot& scene, RenderContext& context)
 {
 
@@ -610,6 +644,7 @@ void Renderer::FillFrameConstants(const SequenceFrame& frame, const SceneSnapsho
 	constants->reflectionPlane={0,1,0,-context.reflectionHeight};
 	constants->riverTerrain={WaterMaterial::SurfaceHeight,-.065f,.105f,.25f};
 	const bool isForestStage = frame.stage == CinematicStage::Forest;
+// IBLと接触AOは森林で効かせる前提の調整。他の場面に混ぜると意図しない明るさになる。
 	const bool useImageBasedLighting = m_iblEnabled && m_environment && (m_assetDemo || isForestStage);
 	const bool useContactOcclusion = m_contactAoEnabled && isForestStage && !m_assetDemo &&
 		!m_productionForest.objects.empty();
@@ -687,6 +722,7 @@ void Renderer::FillFrameConstants(const SequenceFrame& frame, const SceneSnapsho
 		reflectedShadowReceivers = context.reflectionViewProjection * crop;
 	}
 
+// カスケードごとに影の行列と、影を受ける範囲を作る。受ける物が無い範囲の影は描かない。
 	for (UINT cascade = 0; cascade < CascadeCount; ++cascade)
 	{
 		const float nearDistance = cascade == 0 ? 0.1f : CascadeFar[cascade - 1] * 0.9f;
@@ -724,6 +760,7 @@ void Renderer::FillFrameConstants(const SequenceFrame& frame, const SceneSnapsho
 	for (UINT face = 0; face < 6; ++face)
 		shadowViewProjection[CascadeCount + 1 + face] = XMMatrixLookAtLH(pointPosition,
 			pointPosition + XMLoadFloat3(&faceDirections[face]), XMLoadFloat3(&faceUps[face])) * pointProjection;
+// 反射用定数は本編のコピーからカメラだけ鏡像に差し替える。全部詰め直すと差分がずれる。
 	auto* reflectionConstants = reinterpret_cast<FrameConstants*>(
 		static_cast<std::byte*>(m_mappedFrameConstants[m_frameIndex])+ReflectionFrameSlot*FrameConstantStride);
 	context.reflectionConstants = reflectionConstants;
@@ -737,6 +774,7 @@ void Renderer::FillFrameConstants(const SequenceFrame& frame, const SceneSnapsho
 }
 
 
+// 次フレームが参照する履歴をここで確定する。動くシーンだけ物体位置も残す。
 void Renderer::UpdateFrameHistory(const SequenceFrame& frame, FXMMATRIX viewProjection,
 	const SceneSnapshot* movingScene)
 {
@@ -752,6 +790,7 @@ void Renderer::UpdateFrameHistory(const SequenceFrame& frame, FXMMATRIX viewProj
 }
 
 
+// 提出・Present・フェンス信号までを1か所で。計測値もここで束ねて次に渡す。
 void Renderer::SubmitFrame(const SequenceFrame& frame, const D3D12_RESOURCE_BARRIER& toRenderTarget,
 	std::chrono::steady_clock::time_point recordBegin, double fenceWaitMs)
 {
@@ -844,6 +883,8 @@ RenderProfileDevice Renderer::ProfileDeviceInfo() const
 std::array<std::uint64_t,2> Renderer::CloudHistoryCounts() const { return m_cloud->HistoryCounts(); }
 
 
+// サイズ依存の資源は全部作り直す。1つでも古い寸法が残ると描画が崩れる。
+// 履歴も捨てる。解像度が変わった前フレームは参照できない。
 void Renderer::Resize(UINT width, UINT height)
 {
 	if (width == 0 || height == 0 || (width == m_width && height == m_height))
@@ -896,6 +937,7 @@ void Renderer::WaitForGpu()
 }
 
 
+// 待つのはこのスロットの分だけ。GPU全体を止めるとフレームが重なって進めなくなる。
 void Renderer::WaitForFrame(UINT frameIndex)
 {
 

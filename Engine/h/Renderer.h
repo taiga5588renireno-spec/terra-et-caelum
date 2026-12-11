@@ -1,5 +1,8 @@
 ﻿#pragma once
 
+// Rendererの公開面と、1フレーム描くのに必要な状態を全部ここに集める。
+// デバイス生成・パス記録・資産アップロードの実装はRenderer*.cpp側に分けた。
+// ここを見れば「何を切り替えられて、何を持っているか」が分かる形にしたい。
 #include <Windows.h>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -43,6 +46,7 @@ struct ID3D12Fence;
 struct IDXGISwapChain3;
 struct IDXGIAdapter3;
 
+// 計測結果はGPU名が分からないと比べられない。だから数値と一緒に素性を返す。
 struct RenderProfileDevice
 {
 	std::string adapterName, adapterLuid;
@@ -52,6 +56,8 @@ struct RenderProfileDevice
 	UINT width=0, height=0;
 };
 
+// 描画回数だけだと、LODで減ったのかカリングで減ったのか分からない。
+// 本編・反射・影で分けて数え、効いた場所を特定できるようにした。
 struct RenderDrawStats : GpuProfiler::DrawWork
 {
 	std::uint64_t farLodDrawCalls=0;
@@ -63,6 +69,7 @@ struct RenderSceneStats
 	RenderDrawStats main, reflection, shadow;
 };
 
+// 描画の司令塔。シーン評価そのものは持たず、渡されたフレームをどう描くかだけ決める。
 class Renderer final
 {
 public:
@@ -72,10 +79,12 @@ public:
 	Renderer(const Renderer&) = delete;
 	Renderer& operator=(const Renderer&) = delete;
 
+// 入口はここだけ。影→反射→本編→水→空/雲→ポストの順序はRender側で固定する。
 	void Render(const SequenceFrame& frame, const CameraState* freeCamera = nullptr);
 	void SetSceneLayout(const SceneLayout& layout) { m_sceneLayout = &layout; }
 	void SetTitlePresentation(bool enabled) { m_titlePresentation = enabled; }
 	std::vector<SceneLayoutObject> MapObjects(const SequenceFrame& frame) const;
+// リサイズとキャプチャはGPUが触っている資源を差し替える。安全側に倒して待ってから行う。
 	void Resize(UINT width, UINT height);
 	void CaptureFrameToPng(const wchar_t* filePath);
 	void CaptureFrameToRgba(std::ostream& output);
@@ -83,6 +92,8 @@ public:
 	float RenderAspect() const { return static_cast<float>(m_width) / m_height; }
 	void SetDebugView(bool enabled) { m_debugView = enabled; }
 	void SetLightMask(UINT mask) { m_lightMask = mask; }
+// ここから下の切り替えは、見た目の問題か速度の問題かを切り分けるためのスイッチ。
+// 全部切れるようにしておくと、重い・おかしいの原因を1つずつ潰せる。
 	void SetQuality(QualityPreset preset);
 	void SetShadowsEnabled(bool enabled) { m_shadowsEnabled = enabled; }
 	void SetShadowDemo(bool enabled)
@@ -101,12 +112,16 @@ public:
 	void SetAssetDemo(bool enabled) { m_assetDemo = enabled; m_historyValid = false; }
 	void SetIblEnabled(bool enabled) { m_iblEnabled = enabled; }
 	void SetContactAoEnabled(bool enabled) { m_contactAoEnabled=enabled; }
+// 水は反射・屈折・デバッグ表示を別々に切れる。川がおかしい時に層を分けて見たいため。
 	void SetWaterEnabled(bool enabled) { m_waterEnabled=enabled; }
 	void SetWaterRefractionEnabled(bool enabled) { m_waterRefractionEnabled=enabled; }
 	void SetWaterDebugView(UINT view) { m_waterDebugView=view; }
 
 	void SetWaterClockOverride(float seconds) { m_waterClockOverride=seconds; }
 	void SetWaterFlowSpeed(float metresPerSecond) { m_waterFlowSpeed=metresPerSecond; }
+// 木は本数が多く、遠くでも同じモデルだと頂点処理がそのまま重さになる。
+// 距離でモデルを落とすLODを入れた結果、実測で20.17ms→16.66msまで下がった。
+// 影側・遠景側も別スイッチにして、効きと見た目の崩れを個別に確かめられる。
 	void SetTreeLodEnabled(bool enabled) { m_treeLodEnabled=enabled; }
 	void SetTreeShadowLodEnabled(bool enabled) { m_treeShadowLodEnabled=enabled; }
 	void SetFarTreeLodEnabled(bool enabled) { m_farTreeLodEnabled=enabled; }
@@ -118,6 +133,7 @@ public:
 		if (m_postDemo != enabled) m_historyValid = false;
 		m_postDemo = enabled;
 	}
+// プロファイラは常時ONにしない。計測自体がフレームを変えてしまうため。
 	void ValidateGpu();
 	void SetProfilerEnabled(bool enabled) { m_profilerEnabled=enabled; }
 	void SetPresentationSync(bool enabled) { m_presentationSync=enabled; }
@@ -138,10 +154,12 @@ public:
 	std::array<std::uint64_t,2> CloudHistoryCounts() const;
 
 private:
+// ここから下は内部。外に見せるのは上の切り替えと入口だけに絞る。
 	std::vector<std::byte> ReadbackFrame();
 	static constexpr UINT FrameCount = RenderFrameCount;
 	static constexpr UINT SceneSrvCount = 18;  
 
+// 生成順には依存がある。デバイス→ターゲット→パイプラインの順を崩すと参照先が無い。
 	void CreateDeviceAndSwapChain(HWND window, UINT width, UINT height, bool displayPacing);
 	void CreateRenderTargets();
 	void CreateDepthBuffer();
@@ -158,6 +176,7 @@ private:
 	void CreateCheckerTexture();
 	void CreateProductionAssets();
 	SceneSnapshot BuildProductionForest() const;
+// 森林は配置が決まってからでないと、どの木をどのLODに寄せるか決められない。
 	void ConfigureTreeLods();
 	struct ForestShotDistance
 	{
@@ -168,19 +187,24 @@ private:
 	using ForestShotDistances = std::unordered_map<std::uint32_t, ForestShotDistance>;
 	void BuildForestShotDistances(std::span<const CameraState> cameraSamples, ForestShotDistances& distances,
 		bool includeReducedProps) const;
+// 同じ木でも本編・影・反射で必要な細かさが違う。選定は1か所に集めて食い違いを防ぐ。
 	UINT SelectTreeModel(const SceneObject& object, bool geometryPass, UINT shadowPass, bool reflectionPass,
 		const CameraState* freeCamera) const;
 	struct TextureUploadBatch;
+// テクスチャ転送はまとめて流したい。バッチを渡せる形にして待ちを減らす。
 	Microsoft::WRL::ComPtr<ID3D12Resource> UploadAssetTexture(const AssetTexture& texture,
 		TextureUploadBatch* batch = nullptr);
 	void CreateFrameConstants();
+// 待つ場所を散らすと、どこで止まっているか追えなくなる。同期はこの3つに寄せる。
 	void SubmitAndWait();
 	void WaitForGpu();
 	void WaitForFrame(UINT frameIndex);
 	struct PreparedScene;
 	struct RenderContext;
 	struct DrawBindings;
+// 影・反射・本編は描く物がほぼ同じで、見え方だけ違う。パスを型で分けて共通処理に流す。
 	enum class ScenePass { Shadow, Reflection, Main };
+// 記録に入る前に、描くシーン・カメラ・定数を確定させる。記録中は判断を増やさない。
 	void PrepareScene(const SequenceFrame& frame, bool technicalDemo, RenderContext& context, PreparedScene& prepared);
 	void PrepareView(const SequenceFrame& frame, const PreparedScene& prepared, bool technicalDemo,
 		bool cameraModeChanged, RenderContext& context);
@@ -190,28 +214,36 @@ private:
 	D3D12_CPU_DESCRIPTOR_HANDLE BackBufferRtv() const;
 	DrawBindings BindScenePipelineState();
 	GpuProfiler::Scope MeasureGpuPass(std::string_view name);
+// 見えない物まで描くと、木の本数分だけ無駄が積み上がる。
+// 先に見える物だけ集めて手前から並べ、早期Zで後ろの描画も落とす。
 	void PrepareVisibleDraws(DirectX::FXMMATRIX passViewProjection, const RenderContext& context,
 		const PreparedScene& prepared, ScenePass pass, UINT shadowPass, RenderDrawStats& statistics);
 	bool DrawBoundsReachReceiver(const SceneBounds& bounds, DirectX::FXMMATRIX world,
 		const RenderContext& context, ScenePass pass, UINT shadowPass) const;
 	void DrawVisibleScenePass(DirectX::FXMMATRIX passViewProjection, const RenderContext& context,
 		const PreparedScene& prepared, DrawBindings& bindings, ScenePass pass, UINT shadowPass = UINT_MAX);
+// ICEから森林へ切れた瞬間に初回描画が集中すると、そこで引っかかる。
+// 白い遷移で画面が覆われている間に、森林のジオメトリだけ先に流しておく。
 	void RecordForestCutWarmup(const SequenceFrame& frame, float aspectRatio);
+// 影は本編より先。ライティングで読むので、後から描いても間に合わない。
 	void RecordShadowPass(const RenderContext& context, const PreparedScene& prepared, DrawBindings& bindings);
 	void RecordAtmospherePass(const SequenceFrame& frame, const RenderContext& context, bool reflected,
 		D3D12_CPU_DESCRIPTOR_HANDLE output);
 	void RecordDeferredView(const SequenceFrame& frame, const RenderContext& context,
 		const PreparedScene& prepared, DrawBindings& bindings, bool reflectionPass, bool geometryOnly = false);
+// 水は反射結果と本編の色が要る。だから通常の不透明描画より後に置く。
 	void RecordWaterPass(const SequenceFrame& frame, const RenderContext& context, const SceneObject& waterObject);
 	void RecordCloudPass(const SequenceFrame& frame, const RenderContext& context);
 	void RecordParticlePass(const SequenceFrame& frame, const RenderContext& context, bool rainParticles);
 	void RecordPostProcessPass(const SequenceFrame& frame, const RenderContext& context,
 		D3D12_CPU_DESCRIPTOR_HANDLE output);
+// 提出とPresent、計測の締めはここ。記録側はコマンドを積むことだけに集中させる。
 	void SubmitFrame(const SequenceFrame& frame, const D3D12_RESOURCE_BARRIER& toRenderTarget,
 		std::chrono::steady_clock::time_point recordBegin, double fenceWaitMs);
 	void UpdateFrameHistory(const SequenceFrame& frame, DirectX::FXMMATRIX viewProjection,
 		const SceneSnapshot* movingScene);
 
+// 資源はComPtrで持つ。終了順を手で管理すると、解放漏れより二重解放が怖い。
 	Microsoft::WRL::ComPtr<ID3D12Device> m_device;
 	Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_commandQueue;
 	Microsoft::WRL::ComPtr<IDXGISwapChain3> m_swapChain;
@@ -234,6 +266,7 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_forestVertexBuffer;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_forestIndexBuffer;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_texture;
+// モデルとマテリアルは対応がずれるのが一番厄介。頂点・索引・材質番号を束ねて持つ。
 	struct ProductionModel
 	{
 		AssetMesh mesh;
@@ -254,6 +287,7 @@ private:
 	SceneSnapshot m_editedForest;
 	std::uint64_t m_layoutRevision = 0;
 	std::unordered_set<std::uint32_t> m_movedForestRanges;
+// 元モデル番号からLOD先を引く表。毎フレーム名前で探すと、その探索自体が無駄になる。
 	std::unordered_map<UINT,UINT> m_treeCoarseModels;
 	std::unordered_map<UINT,UINT> m_treeCachedModels;
 	std::unordered_map<UINT,UINT> m_treeFarModels;
@@ -311,6 +345,7 @@ private:
 	UINT m_swapChainFlags = 0;
 	UINT m_presentInterval = 1;
 
+// 可視判定の結果は小さく持つ。描画時に必要な番号と深度だけあれば足りる。
 	struct VisibleDraw
 	{
 		const SceneObject* object;
@@ -326,6 +361,7 @@ private:
 	QualityPreset m_quality = QualityPreset::Preview;
 	bool m_shadowsEnabled = true;
 	bool m_shadowDemo = false;
+// 空・雲・水・ポストは担当を分けた。Rendererは順序と受け渡しだけ見る。
 	std::unique_ptr<PostProcess> m_postProcess;
 	bool m_cinematicMenuAvailable = false;
 	std::unique_ptr<GpuParticles> m_gpuParticles;
@@ -358,6 +394,7 @@ private:
 	bool m_particlesEnabled = true;
 	bool m_iceTrailEnabled = true;
 	bool m_postDemo = false;
+// 前フレームを使う処理は、カットを跨ぐと残像になる。使ってよい条件をここで一括管理する。
 	bool m_historyValid = false;
 	float m_previousElapsed = 0.0f;
 	CinematicStage m_previousStage = CinematicStage::Title;
