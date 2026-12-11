@@ -13,16 +13,21 @@ build/
 *.ilk
 *.exp
 *.obj
+*.iobj
+*.ipdb
 *.log
 *.tlog
 *.lastbuildstate
+*.cache
 
 # 生成物
 *.exe
 *.dll
 *.lib
-!third_party/**/*.lib
+!Engine/ThirdParty/**/*.dll
+!Engine/ThirdParty/**/*.lib
 
 # OS
 Thumbs.db
 Desktop.ini
+.DS_Store
