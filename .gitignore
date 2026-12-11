@@ -1,0 +1,28 @@
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+ipch/
+Debug/
+Release/
+x64/
+build/
+*.pdb
+*.ilk
+*.exp
+*.obj
+*.log
+*.tlog
+*.lastbuildstate
+
+# 生成物
+*.exe
+*.dll
+*.lib
+!third_party/**/*.lib
+
+# OS
+Thumbs.db
+Desktop.ini
