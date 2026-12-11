@@ -128,5 +128,14 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="PlaybackShaders.targets" />
   <Import Project="EditorCaches.targets" />
+  <ItemGroup>
+    <ClCompile Include="cpp\AppWindow.cpp" />
+    <ClCompile Include="cpp\CameraInput.cpp" />
+    <ClCompile Include="cpp\ExportTools.cpp" />
+    <ClCompile Include="cpp\PerformanceWindow.cpp" />
+    <ClCompile Include="cpp\TitleFrame.cpp" />
+    <ClInclude Include="h\AppShared.h" />
+    <ClInclude Include="h\PlaybackScheduler.h" />
+  </ItemGroup>
 <ItemGroup><ClInclude Include="..\Engine\cpp\RendererFrameContext.h"></ClInclude><ClInclude Include="..\Engine\cpp\RendererResources.h"></ClInclude></ItemGroup>
 </Project>

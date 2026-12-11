@@ -27,6 +27,18 @@
     <ClCompile Include="..\Engine\cpp\AudioTrack.cpp">
       <Filter>cpp</Filter>
     </ClCompile>
+    <ClCompile Include="cpp\AppWindow.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\CameraInput.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\ExportTools.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
+    <ClCompile Include="cpp\PerformanceWindow.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
     <ClCompile Include="cpp\CinematicScene.cpp">
       <Filter>cpp</Filter>
     </ClCompile>
@@ -72,6 +84,9 @@
     <ClCompile Include="cpp\SceneSelfTests.cpp">
       <Filter>cpp</Filter>
     </ClCompile>
+    <ClCompile Include="cpp\TitleFrame.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
     <ClCompile Include="..\Engine\cpp\VolumetricCloud.cpp">
       <Filter>cpp</Filter>
     </ClCompile>
@@ -83,6 +98,9 @@
     <ClCompile Include="..\Engine\cpp\RendererCapture.cpp"><Filter>cpp</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="h\AppShared.h">
+      <Filter>h</Filter>
+    </ClInclude>
     <ClInclude Include="..\Engine\h\AssetTexture.h">
       <Filter>h</Filter>
     </ClInclude>
@@ -135,6 +153,9 @@
       <Filter>h</Filter>
     </ClInclude>
     <ClInclude Include="h\LightningEvents.h">
+      <Filter>h</Filter>
+    </ClInclude>
+    <ClInclude Include="h\PlaybackScheduler.h">
       <Filter>h</Filter>
     </ClInclude>
     <ClInclude Include="..\Engine\h\PostProcess.h">
