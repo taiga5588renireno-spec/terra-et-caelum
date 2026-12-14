@@ -18,9 +18,18 @@ void FreeCamera::Anchor(const CameraState& camera)
 	m_camera = camera;
 	const auto rotation = DirectX::XMVectorSet(
 		camera.rotation[0], camera.rotation[1], camera.rotation[2], camera.rotation[3]);
-	const auto forward = DirectX::XMMatrixRotationQuaternion(DirectX::XMQuaternionNormalize(rotation)).r[2];
-	m_yaw = std::atan2(DirectX::XMVectorGetX(forward), DirectX::XMVectorGetZ(forward));
-	m_pitch = std::asin(std::clamp(DirectX::XMVectorGetY(forward), -1.0f, 1.0f));
+	// 回転を表す四つの数から、カメラの正面を取り出す。行列の3行目が前方向。
+	const auto unitRotation = DirectX::XMQuaternionNormalize(rotation);
+	const auto forward = DirectX::XMMatrixRotationQuaternion(unitRotation).r[2];
+
+	// 左右の角度は前後と左右の成分で決まる。真後ろも区別できるように atan2 を使う。
+	const float facingRight = DirectX::XMVectorGetX(forward);
+	const float facingForward = DirectX::XMVectorGetZ(forward);
+	m_yaw = std::atan2(facingRight, facingForward);
+
+	// 丸め誤差で1を少し超えると asin が計算できないため、入力を範囲内に戻す。
+	const float facingUp = std::clamp(DirectX::XMVectorGetY(forward), -1.0f, 1.0f);
+	m_pitch = std::asin(facingUp);
 }
 
 
@@ -33,7 +42,9 @@ void FreeCamera::Look(float dx, float dy)
 	constexpr float radiansPerPixel = 0.003f;
 	constexpr float pitchLimit = DirectX::XM_PIDIV2 - 0.02f;
 	const float nextYaw = m_yaw + dx * radiansPerPixel;
+	// 画面では下に動かすとYが増える。上を見る角度は逆に小さくする。
 	const float nextPitch = m_pitch - dy * radiansPerPixel;
+	// 同じ向きのまま余分な回転を取り除く。何周しても角度の数字が大きくならない。
 	m_yaw = std::remainder(nextYaw, DirectX::XM_2PI);
 	m_pitch = std::clamp(nextPitch, -pitchLimit, pitchLimit);
 	DirectX::XMFLOAT4 rotation{};
@@ -52,8 +63,14 @@ void FreeCamera::Move(float right, float up, float forward, float seconds, bool 
 	if (inputLength == 0.0f) return;
 	const float speed = fast ? 12.0f : 3.0f;
 
-	const float frameSeconds = std::clamp(seconds, 0.0f, 0.05f);
-	const float distance = speed * frameSeconds / std::max(1.0f, inputLength);
+	// 画面が一瞬止まっても、再開した一歩で壁を飛び越さないようにする。
+	constexpr float maxStepSeconds = 0.05f;
+	const float frameSeconds = std::clamp(seconds, 0.0f, maxStepSeconds);
+	// 前と右を同時に押すと入力の長さは約1.41。1を超えた分だけ移動量を抑える。
+	const float stepLength = speed * frameSeconds;
+	const float distance = stepLength / std::max(1.0f, inputLength);
+
+	// 上を向いたまま前進しても浮かないよう、水平な向きだけで前後と左右を決める。
 	const float sinYaw = std::sin(m_yaw);
 	const float cosYaw = std::cos(m_yaw);
 	const float worldX = right * cosYaw + forward * sinYaw;

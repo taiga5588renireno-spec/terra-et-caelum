@@ -224,31 +224,23 @@ void Renderer::CreateDepthBuffer()
 	}
 
 
-	D3D12_RESOURCE_DESC depthDescription{};
+	// 画面の各点に「いちばん手前にある物の奥行き」を記録する。
+	// 例えば、木の後ろに岩を描いても、手前の幹は岩に塗りつぶされない。
+	D3D12_RESOURCE_DESC depthDescription{}; // 使わない項目も含め、まず全体をゼロにする。
+	depthDescription.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; // 画面と同じ縦横の表を作る。
+	depthDescription.Width = m_width;   // 横に並ぶ画素の数。
+	depthDescription.Height = m_height; // 縦に並ぶ画素の数。
+	depthDescription.DepthOrArraySize = 1; // 今の視点の分だけ一枚用意する。
+	depthDescription.MipLevels = 1; // 元の大きさだけ使うので、縮小版は不要。
+	depthDescription.Format = DXGI_FORMAT_R32_TYPELESS; // 32ビットの領域。書く時と読む時で用途を変える。
+	depthDescription.SampleDesc.Count = 1; // 各画素で奥行きを一度ずつ記録する場所を用意する。
+	depthDescription.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN; // GPUに適したメモリの並び方をドライバーに任せる。
+	depthDescription.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL; // 描画中に奥行きを比較、更新できるようにする。
 
-	depthDescription.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-
-	depthDescription.Width = m_width;
-
-	depthDescription.Height = m_height;
-
-	depthDescription.DepthOrArraySize = 1;
-
-	depthDescription.MipLevels = 1;
-
-	depthDescription.Format = DXGI_FORMAT_R32_TYPELESS;
-
-	depthDescription.SampleDesc.Count = 1;
-
-	depthDescription.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-
-	depthDescription.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-
+	// ここでは初期化に使う値をGPUに知らせる。実際に消す命令は描画の直前に出す。
 	D3D12_CLEAR_VALUE clearValue{};
-
-	clearValue.Format = DXGI_FORMAT_D32_FLOAT;
-
-	clearValue.DepthStencil.Depth = 1.0f;
+	clearValue.Format = DXGI_FORMAT_D32_FLOAT; // 下の書き込み用の設定と同じ形式にする。
+	clearValue.DepthStencil.Depth = 1.0f; // 最初は一番奥。手前の物が描かれるたびに小さな値に置き換わる。
 
 	const D3D12_HEAP_PROPERTIES defaultHeap = HeapProperties(D3D12_HEAP_TYPE_DEFAULT);
 
@@ -257,10 +249,9 @@ void Renderer::CreateDepthBuffer()
 
 	D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
 
+	// DSVは奥行きの書き込み口。同じメモリを指すので、画像をもう一枚作る必要はない。
 	dsv.Format = DXGI_FORMAT_D32_FLOAT;
-
 	dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-
 	m_device->CreateDepthStencilView(m_depthBuffer.Get(), &dsv, m_dsvHandle);
 }
 

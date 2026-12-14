@@ -38,6 +38,7 @@ namespace
 	float BlendAmbienceGain(float outgoingGain, float incomingGain, float progress)
 	{
 
+		// 音の強さは振幅の二乗に比例する。強さを混ぜてから、再生に使う振幅に戻す。
 		const float outgoingPower = outgoingGain * outgoingGain;
 		const float incomingPower = incomingGain * incomingGain;
 		const float blendedPower = Interpolate(outgoingPower, incomingPower, progress);
@@ -61,7 +62,10 @@ AudioMixState AudioTrack::Evaluate(const SequenceFrame& frame) const
 		const float currentGain = RiverGainAtCameraHeight(frame.camera.position[1]);
 		const auto endCamera = EvaluateForestCamera(CinematicSequence::SceneDuration);
 		const float endGain = RiverGainAtCameraHeight(endCamera.position[1]);
-		const float arrival = SmoothGainTransition(std::clamp(frame.stageTime / 0.7f, 0.0f, 1.0f));
+		// 森林を繰り返す境目で川の音が急に大きくならないよう、前の周の終わりからつなぐ。
+		constexpr float riverBlendSeconds = 0.7f;
+		const float riverProgress = std::clamp(frame.stageTime / riverBlendSeconds, 0.0f, 1.0f);
+		const float arrival = SmoothGainTransition(riverProgress);
 		mix.river *= Interpolate(endGain, currentGain, arrival) * frame.forestAmbienceGain;
 		mix.wind *= frame.forestAmbienceGain;
 		return mix;
@@ -76,6 +80,7 @@ AudioMixState AudioTrack::Evaluate(const SequenceFrame& frame) const
 
 	for (std::size_t boundary = 1; boundary < Cues.size(); ++boundary)
 	{
+		// 映像が切り替わる0.6秒前に次の音を入れ始め、切り替えの0.8秒後に前の音を消す。
 		const float cut = static_cast<float>(boundary) * duration;
 		constexpr float before = 0.6f;
 		constexpr float after = 0.8f;
@@ -95,8 +100,13 @@ AudioMixState AudioTrack::Evaluate(const SequenceFrame& frame) const
 		}
 	}
 	const float secondsRemaining = CinematicSequence::TotalDuration - frame.elapsed;
-	const float fadeIn = SmoothGainTransition(std::clamp(frame.elapsed / 0.5f, 0.0f, 1.0f));
-	const float fadeOut = SmoothGainTransition(std::clamp(secondsRemaining / 2.0f, 0.0f, 1.0f));
+	// 冒頭は経過時間、終わりは残り時間を使う。中盤では両方とも1なので元の音量になる。
+	constexpr float fadeInSeconds = 0.5f;
+	constexpr float fadeOutSeconds = 2.0f;
+	const float introProgress = std::clamp(frame.elapsed / fadeInSeconds, 0.0f, 1.0f);
+	const float outroRemaining = std::clamp(secondsRemaining / fadeOutSeconds, 0.0f, 1.0f);
+	const float fadeIn = SmoothGainTransition(introProgress);
+	const float fadeOut = SmoothGainTransition(outroRemaining);
 	const float envelope = fadeIn * fadeOut;
 
 	const auto weather = AtmosphericWeather::Evaluate(frame.elapsed);

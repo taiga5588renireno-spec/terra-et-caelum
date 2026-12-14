@@ -806,10 +806,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 				if (g_titleMode)
 				{
 					const bool measureMovingTitle = profile.includesTitle && profilingActive && !firstMeasuredFrame;
-					if (!firstLoopFrame && !capture && (!profileEnabled || measureMovingTitle)) titleSeconds += deltaSeconds;
+					// 最初の一枚は必ず開始位置から描く。撮影中に時計を進めると、指定した瞬間がずれる。
+					const bool advanceTitle = !firstLoopFrame && !capture && (!profileEnabled || measureMovingTitle);
+					if (advanceTitle) titleSeconds += deltaSeconds;
 					const bool startFilmForBenchmark = profile.includesTitle && titleSeconds >= MeasuredTitleSeconds;
 					if ((returnToTitle && g_startFilmRequested) || startFilmForBenchmark)
 					{
+						// 暗くなるまでタイトルを描き続け、真っ黒になった時点で本編の時計を始める。
 						titleExitSeconds += deltaSeconds;
 						if (titleExitSeconds >= TitleExitSeconds)
 						{
@@ -830,6 +833,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 					const float timelineStep = renderSelfTest ? 0.5f : deltaSeconds;
 					g_sequence.Update(fixedBenchmarkTime ? 0.0f : timelineStep);
 				}
+				// ここでタイトルと本編が合流する。どちらも同じ形式で、カメラや光を描画側へ渡す。
 				SequenceFrame frame = g_titleMode ? EvaluateTitleFrame(titleSeconds) : g_sequence.CurrentFrame();
 				// 本編が終わったらタイトルへ戻す。見終わったあとも、もう一度森林から入れるようにする。
 				if (returnToTitle && !g_editorMode && frame.stage == CinematicStage::End)

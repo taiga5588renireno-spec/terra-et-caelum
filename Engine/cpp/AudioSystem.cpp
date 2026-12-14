@@ -193,7 +193,9 @@ namespace
 			source->GetState(&state);
 
 			if (!looping && state.BuffersQueued == 0) return finalClockSeconds;
-			const float secondsPlayed = static_cast<float>(state.SamplesPlayed) / static_cast<float>(clip->format.nSamplesPerSec);
+			// 例えば毎秒48,000個の音のデータを24,000個再生したら、進んだ時間は0.5秒。
+			const float samplesPerSecond = static_cast<float>(clip->format.nSamplesPerSec);
+			const float secondsPlayed = static_cast<float>(state.SamplesPlayed) / samplesPerSecond;
 			return originSeconds + secondsPlayed;
 		}
 		// ループ素材の今の位相。シーク後に位相が合っているか見るための値。
@@ -286,8 +288,11 @@ public:
 		}
 
 		const float elapsedSinceLastUpdate = frame.elapsed - m_lastElapsed;
-		const bool timelineJumped = frame.historyRevision != m_revision ||
-			elapsedSinceLastUpdate < 0.0f || elapsedSinceLastUpdate > 0.25f;
+		// 巻き戻しや大きな時間の飛びがあれば、前の音を続けると映像と合わなくなる。
+		constexpr float maxContinuousGapSeconds = 0.25f;
+		const bool movedBackward = elapsedSinceLastUpdate < 0.0f;
+		const bool skippedAhead = elapsedSinceLastUpdate > maxContinuousGapSeconds;
+		const bool timelineJumped = frame.historyRevision != m_revision || movedBackward || skippedAhead;
 		const bool discontinuity = !m_initialized || timelineJumped;
 		const bool resume = frame.playing && !m_playing;
 		bool drift = false;
@@ -296,6 +301,7 @@ public:
 
 			constexpr float allowedDriftSeconds = 0.15f;
 			const float clockCheckTime = frame.elapsed + allowedDriftSeconds;
+			// 映像とのずれを測るには、まだ鳴っている音が必要。氷の音が終わる直前には川の音へ移る。
 			const bool iceCanBeClock = m_streams[Ice].source && clockCheckTime < m_clips[Ice].Duration();
 			std::size_t clock = iceCanBeClock ? Ice : River;
 			if (m_streams[Bgm].source) clock = Bgm;
@@ -341,12 +347,16 @@ public:
 	void ScheduleThunder(std::uint64_t id, float lightningTime, float distance, float volume)
 	{
 		if (!std::isfinite(lightningTime) || !std::isfinite(distance) || !std::isfinite(volume)) return;
+		// 同じ稲妻が何度登録されても、雷鳴が重なって大きくならないようにする。
 		if (std::ranges::find(m_events, id, &ThunderEvent::id) != m_events.end()) return;
 
 		constexpr float speedOfSoundMetresPerSecond = 343.0f;
-		const float travelSeconds = std::max(0.0f, distance) / speedOfSoundMetresPerSecond;
+		// 686メートル先で光ったら、約2秒後に聞こえる。負の距離は目の前として扱う。
+		const float distanceMetres = std::max(0.0f, distance);
+		const float travelSeconds = distanceMetres / speedOfSoundMetresPerSecond;
 		const float playbackTime = std::max(0.0f, lightningTime) + travelSeconds;
 		m_events.push_back({id, playbackTime, std::clamp(volume, 0.0f, 1.0f)});
+		// 後から光った近くの雷が先に聞こえることもある。届く時刻の順に並べ直す。
 		std::ranges::sort(m_events, {}, &ThunderEvent::time);
 	}
 	// 今の状態の写しを返すだけ。所有は移らない。ボイスが無い項目は0や基準時刻になる。
@@ -400,6 +410,7 @@ private:
 		if (clip.samples.empty()) return true;
 
 		const float requestedOffset = std::max(0.0f, offsetSeconds);
+		// 10秒の環境音を繰り返す場合、映像の23秒目では音の3秒目から再生する。
 		const float playbackOffset = loop ? std::fmod(requestedOffset, clip.Duration()) : requestedOffset;
 		const auto totalFrames = clip.FrameCount();
 		const auto sampleRate = clip.format.nSamplesPerSec;

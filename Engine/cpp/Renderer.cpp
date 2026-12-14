@@ -251,6 +251,8 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 	using Clock = std::chrono::steady_clock;
 	m_sceneStats = {};
 
+	// CPUが次の絵を準備している間も、GPUは前の絵を描いていることがある。
+	// 今回使う枠を上書きしてよいか確認し、待った時間は描画命令を作る時間と分ける。
 	const auto waitBegin = Clock::now();
 	WaitForFrame(m_frameIndex);
 	const auto recordBegin = Clock::now();
@@ -291,7 +293,7 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 		return;
 	}
 
-// ここから通常経路。シーン→カメラ→定数の順に確定してから記録に入る。
+	// まず何を置くか、次にどこから見るかを決める。最後にその結果をGPUが読める形にまとめる。
 	PreparedScene prepared;
 	PrepareScene(frame, technicalDemo, context, prepared);
 	PrepareView(frame, prepared, technicalDemo, cameraModeChanged, context);
@@ -302,9 +304,10 @@ void Renderer::Render(const SequenceFrame& frame, const CameraState* freeCamera)
 	auto bindings = BindScenePipelineState();
 	m_visibleDraws.reserve(prepared.activeScene->objects.size());
 
-// パスの順序は依存で決まる。影と反射を先に作り、本編・水・空の順に重ねる。
+	// 光源から見た奥行きを先に作る。後で地面を塗る時に、木が光を遮っているか調べられる。
 	if (m_shadowsEnabled) RecordShadowPass(context, prepared, bindings);
 
+	// 水面には二つの景色が必要。反射用の視点で木を描き、通常の視点で川底を描いてから水を重ねる。
 	if (context.renderReflection) RecordDeferredView(frame, context, prepared, bindings, true);
 	RecordDeferredView(frame, context, prepared, bindings, false);
 	if (context.drawWater) RecordWaterPass(frame, context, *prepared.waterObject);
@@ -803,6 +806,7 @@ void Renderer::SubmitFrame(const SequenceFrame& frame, const D3D12_RESOURCE_BARR
 {
 	using Clock = std::chrono::steady_clock;
 	using Milliseconds = std::chrono::duration<double, std::milli>;
+	// 描き込みが終わった画像を表示側へ渡す。切り替えるのは使い方で、画像のコピーはしない。
 	D3D12_RESOURCE_BARRIER toPresent = toRenderTarget;
 	toPresent.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
 	toPresent.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
@@ -812,16 +816,19 @@ void Renderer::SubmitFrame(const SequenceFrame& frame, const D3D12_RESOURCE_BARR
 	Check(m_commandList->Close(), "Close command list");
 	const auto recordEnd = Clock::now();
 	ID3D12CommandList* commandLists[]{m_commandList.Get()};
+	// GPUに命令を渡す。ここから先はCPUとGPUが別々に進む。
 	m_commandQueue->ExecuteCommandLists(1, commandLists);
 	const UINT syncInterval = m_presentationSync ? m_presentInterval : 0;
 
 	LARGE_INTEGER presentQpc{};
 	if (m_profilerEnabled) QueryPerformanceCounter(&presentQpc);
 	const auto presentBegin = Clock::now();
+	// 画面の更新を待つ場合があるため、この呼び出しの前後でCPU側の時間を測る。
 	Check(m_swapChain->Present(syncInterval, 0), "Present");
 	const auto presentEnd = Clock::now();
 	const UINT64 fenceValue = m_nextFenceValue++;
 
+	// 命令の末尾に通し番号を付ける。次に同じ枠を使う時、GPUがこの番号まで終えたか調べる。
 	m_frameFenceValues[m_frameIndex] = fenceValue;
 	Check(m_commandQueue->Signal(m_fence.Get(), fenceValue), "Signal frame fence");
 	if (m_profilerEnabled)
@@ -948,15 +955,14 @@ void Renderer::WaitForGpu()
 }
 
 
-// 待つのはこのスロットの分だけ。GPU全体を止めるとフレームが重なって進めなくなる。
-// そのフレーム枠のフェンスが届くまで待つ。枠を再利用する前の前提条件。
+// 同じ枠の前回分が終わっていれば、別の枠をGPUが描いていても待たずに進める。
 void Renderer::WaitForFrame(UINT frameIndex)
 {
-
-
+	// 番号が0なら初回。まだGPUに渡していないので、待つ相手がいない。
 	const UINT64 fenceValue = m_frameFenceValues[frameIndex];
 	if (fenceValue != 0 && m_fence->GetCompletedValue() < fenceValue)
 	{
+		// 完了の通知を予約してから眠る。CPUで何度も番号を確認し続ける必要がなくなる。
 		Check(m_fence->SetEventOnCompletion(fenceValue, m_fenceEvent.get()), "SetEventOnCompletion");
 		WaitForSingleObject(m_fenceEvent.get(), INFINITE);
 	}

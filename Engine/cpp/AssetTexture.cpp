@@ -133,18 +133,23 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
         return result;
     }
     result.mips.push_back(std::move(first));
+    // 葉の画像には透明なすき間がある。縮小しても葉が消えないよう、元の見える面積の割合を覚える。
     const float coverage = cutoff > 0 ? AlphaCoverage(result.mips.front(), cutoff) : 0;
     // ここからミップ生成。sourceはresult.mips末尾への参照なので、nextを作り終えるまで
     // push_backしない。再確保で参照が無効になるため。
     while (result.mips.back().width > 1 || result.mips.back().height > 1)
     {
         const auto &source = result.mips.back();
-        TextureMip next{std::max(1u, source.width / 2), std::max(1u, source.height / 2), {}};
+        // 遠くの木には小さい画像を使う。細長い画像で片方が先に1になっても、0にはしない。
+        const UINT halfWidth = std::max(1u, source.width / 2);
+        const UINT halfHeight = std::max(1u, source.height / 2);
+        TextureMip next{halfWidth, halfHeight, {}};
         next.pixels.resize(static_cast<size_t>(next.width) * next.height * 4);
         for (UINT y = 0; y < next.height; ++y)
             for (UINT x = 0; x < next.width; ++x)
             {
 
+                // 隣り合う縦2×横2の点を一つにまとめる。幅か高さが1なら、同じ端の点をもう一度読む。
                 std::array<float, 4> average{};
                 for (UINT dy = 0; dy < 2; ++dy)
                     for (UINT dx = 0; dx < 2; ++dx)
@@ -155,6 +160,7 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
                         const size_t sourceByteOffset = sourcePixel * 4;
                         for (size_t c = 0; c < 4; ++c)
                         {
+                            // 色は光の強さに、表面の向きは正負のある値に戻してから平均する。透明度はそのまま使う。
                             float value = source.pixels[sourceByteOffset + c] / 255.f;
                             if (c < 3 && role == TextureRole::Albedo)
                                 value = DecodeSrgbChannel(value);
@@ -168,7 +174,11 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
 
                     // 法線は平均すると長さが縮むので、単位ベクトルへ戻してから格納する。
                     // ほぼ真上を向いていたら真上向きに倒す。
-                    const float lengthSquared = average[0] * average[0] + average[1] * average[1] + average[2] * average[2];
+                    // 向きの違う矢印を平均すると短くなる。光の計算に使う前に、長さを1に戻す。
+                    const float normalX = average[0];
+                    const float normalY = average[1];
+                    const float normalZ = average[2];
+                    const float lengthSquared = normalX * normalX + normalY * normalY + normalZ * normalZ;
                     const float length = std::sqrt(lengthSquared);
                     for (size_t c = 0; c < 3; ++c)
                     {
@@ -188,6 +198,7 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
         if (cutoff > 0 && coverage > 0 && coverage < 1)
         {
 
+            // 葉が少なく見えたら透明度の値を増やす。候補の範囲を毎回半分にして倍率を探す。
             float low = 0;
             float high = 4;
             for (int iteration = 0; iteration < 12; ++iteration)

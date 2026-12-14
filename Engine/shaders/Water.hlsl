@@ -288,8 +288,10 @@ float ShadowVisibility(float3 world, float3 normal)
     return visibility / 9;
 }
 
+// 水面を真上から見ると川底が、すれすれから見ると対岸の木が見えやすい。
 float Fresnel(float cosine)
 {
+    // 真上では内積が1。1から引いて、横から見るほど大きくなる値にする。
 
     const float reflectanceAtNormalIncidence = OpticalSettings.y;
     const float grazingAngle = 1.0f - saturate(cosine);
@@ -367,6 +369,7 @@ WaterOutput WaterPS(WaterVertex input)
         }
     }
 
+    // 水の中を長く通るほど川底の色が弱くなる。赤・緑・青で弱まり方が違う。
     float3 transmission = exp(-AbsorptionNormal.rgb * opticalLength);
     float3 bedRadiance = OpaqueColor.SampleLevel(LinearClampSampler, refractedUv, 0).rgb;
     float visibility = ShadowVisibility(input.WorldPosition, normal);
@@ -381,6 +384,7 @@ WaterOutput WaterPS(WaterVertex input)
     float3 sun = LightColorEnvironmentIntensity.rgb * LightDirectionIntensity.w * visibility *
         SunSpecular(normal, viewDirection, roughness);
 
+    // 反射が3割なら、残り7割を川底に使う。両方をそのまま足すと水面が明るくなりすぎる。
     float3 transmittedRadiance = refraction * (1 - fresnel);
     float3 reflectedRadiance = reflection * fresnel;
     float3 radiance = transmittedRadiance + reflectedRadiance + sun;

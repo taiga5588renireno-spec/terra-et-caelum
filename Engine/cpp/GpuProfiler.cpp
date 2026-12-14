@@ -322,13 +322,15 @@ bool GpuProfiler::Consume(UINT slot, UINT64 completedFence)
                 {
                     result.gpuAvailable = true;
 
-// ここでティックをmsに直す。見る側が毎回換算しなくて済むように、
-// パスごとの時間をそのまま比べられる形で渡す。
+                    // GPUの時計が1秒に何回進むかがfrequency。1000ミリ秒をその回数で割る。
                     const double millisecondsPerTick = 1000.0 / static_cast<double>(frequency);
-                    result.gpuFrameMs = static_cast<double>(ticks[1] - ticks[0]) * millisecondsPerTick;
+                    // 最初の二つは画面全体の開始と終了。差を取ってから単位を変える。
+                    const UINT64 frameTicks = ticks[1] - ticks[0];
+                    result.gpuFrameMs = static_cast<double>(frameTicks) * millisecondsPerTick;
                     result.passes.reserve(frame.ranges.size() - 1);
                     for (std::size_t index = 1; index < frame.ranges.size(); ++index)
                     {
+                        // 一つの処理に開始と終了の二枠を使う。最初の処理は2番と3番を読む。
                         const std::size_t startQuery = index * 2;
                         const std::size_t endQuery = startQuery + 1;
                         const UINT64 elapsedTicks = ticks[endQuery] - ticks[startQuery];

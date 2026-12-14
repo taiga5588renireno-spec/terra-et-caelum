@@ -6,20 +6,20 @@
 描画エンジンから自作し、自然の景色を実機で動く形にすることに取り組んでいます。
 タイトルは森林 → 雲海 → 嵐 → 森林と約48秒で巡り、**Enter** で本編を再生します。
 
-## 見どころ
+## 写真の川が画面に映るまで
 
-- **雲海**：自作の FBM と 3 段階 Worley ノイズで密度を作り、レイマーチングで描画。Preview 1080p で 3.39ms（RTX 3050 Laptop 実測）
-- **森林と川**：Blender で作った地形に、水の屈折・実景反射・霧を重ねた描画
-- **木の LOD**：見た目の物量を減らさずに軽くし、フレーム時間を 20.17ms から 16.66ms へ短縮
-- **GPU 計測**：パスごとの GPU 時間を測り、数字を見て最適化する仕組みを内蔵
+水面を上から見ると川底の石が見え、視線を下げると木々が映り込む。この変化を、カメラの角度に合わせて描いています。
 
-## まず読んでほしいソース
+| 見たいところ | コードの入口 | 注目したところ |
+| --- | --- | --- |
+| 演出 | [タイトルの時計](Film/cpp/TitleFrame.cpp#L22) → [森林のカメラ](Film/cpp/CinematicScene.cpp#L848) | 森林を36秒見せ、雲海と嵐に6秒ずつ使う。雲海から嵐だけは暗転を挟まない |
+| 水面 | [一枚を描く順番](Engine/cpp/Renderer.cpp#L249) → [水の描画](Engine/cpp/RendererPasses.cpp#L645) → [映り込みの割合](Engine/shaders/Water.hlsl#L383) | 川底と反射用の景色を先に描き、水面の傾きで二つの色を混ぜる |
+| 雲の奥行き | [雲の厚みと光](Engine/shaders/VolumetricCloud.hlsl#L168) → [前の画像の再利用](Engine/shaders/VolumetricCloud.hlsl#L293) | 風で雲が動く分も考えて、前の画面から同じ雲を探す |
+| 処理時間 | [GPUの完了確認](Engine/cpp/Renderer.cpp#L959) → [計測値をミリ秒に変換](Engine/cpp/GpuProfiler.cpp#L282) | CPUが待った時間と、GPUが絵を描いた時間を分けて調べる |
 
-1. [VolumetricCloud.cpp](Engine/cpp/VolumetricCloud.cpp) — 雲の密度生成とレイマーチング。半解像度＋時間再投影で 3.39ms まで落とした所
-2. [WaterRenderer.cpp](Engine/cpp/WaterRenderer.cpp) — 川底の石と水面に映る木々を同時に見せる、水の屈折と反射
-3. [GpuProfiler.cpp](Engine/cpp/GpuProfiler.cpp) — 描画パスごとの GPU 時間を測って、数字で最適化を決める仕組み
+**計測記録**　木の距離に応じて形の細かさを変え、1枚の処理時間を20.17 msから16.66 msに短縮しました。雲の描画だけを測った値は3.39 msです（Preview 1080p、RTX 3050 Laptop）。[測定条件と残る課題](docs/performance.md)
 
-描画の流れは [Engine/cpp/Renderer.cpp](Engine/cpp/Renderer.cpp) の `Render` から追えます。
+[一枚の絵をコードで追う](docs/architecture.md) · [カメラ・地図編集・葉の縮小・音の実装](docs/architecture.md#操作や音をコードで追う) · [自動テスト](docs/architecture.md#動作を確かめる) · [作品を動かすための配布物](https://github.com/taiga5588renireno-spec/terra-et-caelum/releases)
 
 ## 必要な環境
 
@@ -31,7 +31,7 @@
 
 ### 触ってみる
 
-ビルドしなくても動かせる実行ファイルと素材は、[Releases](../../releases) の zip に入れています。
+ビルドしなくても動かせる実行ファイルと素材は、[Releases](https://github.com/taiga5588renireno-spec/terra-et-caelum/releases) の zip に入れています。
 展開して `TERRA ET CAELUM.exe` を起動してください。
 
 素材（メッシュ・テクスチャ・音）は容量が大きいので、リポジトリには入れていません。
