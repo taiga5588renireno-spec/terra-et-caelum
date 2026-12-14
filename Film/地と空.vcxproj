@@ -105,7 +105,9 @@
     <Copy SourceFiles="@(UiAsset)" DestinationFolder="$(OutDir)Assets\UI" SkipUnchangedFiles="true" />
   </Target>
   <ItemDefinitionGroup>
-    <ClCompile><AdditionalIncludeDirectories>$(ProjectDir)h;$(ProjectDir)..\Engine\h;$(ProjectDir)..\Engine\ThirdParty\WinPixEventRuntime\Include\WinPixEventRuntime;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><PreprocessorDefinitions>USE_PIX;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+    <ClCompile>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(ProjectDir)h;$(ProjectDir)..\Engine\h;$(ProjectDir)..\Engine\ThirdParty\WinPixEventRuntime\Include\WinPixEventRuntime;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><PreprocessorDefinitions>USE_PIX;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <Link><AdditionalLibraryDirectories>$(ProjectDir)..\Engine\ThirdParty\WinPixEventRuntime\bin\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>WinPixEventRuntime.lib;Avrt.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>
   <ItemGroup>

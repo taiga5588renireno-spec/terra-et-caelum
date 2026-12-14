@@ -5,6 +5,7 @@
 // ============================================================
 
 #include "SceneSelfTests.h"
+#include "AppShared.h"
 
 #include "AudioTrack.h"
 #include "DiagnosticReport.h"
@@ -294,6 +295,23 @@ namespace
 // 前提: 描画はしない。画の確認は各場面の自己テスト側。
 int RunSequenceSelfTest()
 {
+
+	// 境目の直前と直後を比べる。一周した時は、次の森林の先頭から始まる。
+	constexpr double cloudStart = App::TitleForestSeconds;
+	constexpr double stormStart = cloudStart + App::TitleCloudSeconds;
+	constexpr double loopEnd = App::TitleLoopSeconds;
+	constexpr double oneFrame = 1.0 / 60.0;
+	if (App::EvaluateTitleFrame(cloudStart - oneFrame).stage != CinematicStage::Forest ||
+		App::EvaluateTitleFrame(cloudStart).stage != CinematicStage::Cloud ||
+		App::EvaluateTitleFrame(stormStart - oneFrame).stage != CinematicStage::Cloud ||
+		App::EvaluateTitleFrame(stormStart).stage != CinematicStage::Storm ||
+		App::EvaluateTitleFrame(loopEnd - oneFrame).stage != CinematicStage::Storm ||
+		App::EvaluateTitleFrame(loopEnd).stage != CinematicStage::Forest) return 53;
+
+	// 雲海から嵐へは空を見せたままつなぎ、森林に戻る時だけ黒で隠す。
+	if (App::EvaluateTitleFrame(stormStart - oneFrame).postProcess.blackBlend != 0 ||
+		App::EvaluateTitleFrame(stormStart).postProcess.blackBlend != 0 ||
+		App::EvaluateTitleFrame(loopEnd).postProcess.blackBlend != 1) return 54;
 
 	if (!IceSceneContract()) return 32;
 	if (!ForestCameraContract()) return 47;
