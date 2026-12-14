@@ -231,7 +231,10 @@ LRESULT SceneMapWindow::OnMessage(UINT message, WPARAM wParam, LPARAM lParam)
         const float after = MapScale(rect, m_mapWidth, m_mapDepth);
         const float centrePixelX = (rect.left + rect.right) * 0.5f;
         const float centrePixelY = (rect.top + rect.bottom) * 0.5f;
-        const float metresPerPixelChange = 1.0f / before - 1.0f / after;
+        // 拡大しても、マウスの下にある木が同じ位置に見えるよう地図の中心をずらす。
+        const float oldMetresPerPixel = 1.0f / before;
+        const float newMetresPerPixel = 1.0f / after;
+        const float metresPerPixelChange = oldMetresPerPixel - newMetresPerPixel;
         m_centerX += (mouse.x - centrePixelX) * metresPerPixelChange;
         m_centerZ -= (mouse.y - centrePixelY) * metresPerPixelChange;
         InvalidateRect(m_window, nullptr, FALSE);
@@ -432,18 +435,25 @@ void SceneMapWindow::Select(POINT mouse)
     if (!PtInRect(&rect, mouse)) return;
     m_selected.reset();
     const float scale = MapScale(rect, m_mapWidth, m_mapDepth);
-    const float x = m_centerX + (mouse.x - (rect.left + rect.right) * 0.5f) / scale;
-    const float z = m_centerZ - (mouse.y - (rect.top + rect.bottom) * 0.5f) / scale;
+    // 画面の中心から何ピクセル離れたかを、地図上のメートルに直す。
+    const float centrePixelX = (rect.left + rect.right) * 0.5f;
+    const float centrePixelY = (rect.top + rect.bottom) * 0.5f;
+    const float x = m_centerX + (mouse.x - centrePixelX) / scale;
+    // 画面では下がプラス、地図では上が奥（Zのプラス）なので引く。
+    const float z = m_centerZ - (mouse.y - centrePixelY) / scale;
 
     constexpr float hitRadiusPixels = 12.0f;
-    float nearest = hitRadiusPixels * hitRadiusPixels / (scale * scale);
+    // 拡大率が変わっても、画面上では半径12ピクセルの範囲で選べるようにする。
+    const float squaredPixelsPerMetre = scale * scale;
+    float nearestSquaredMetres = hitRadiusPixels * hitRadiusPixels / squaredPixelsPerMetre;
     for (std::size_t index = 0; index < m_objects.size(); ++index)
     {
         const auto& position = m_objects[index].position;
         const float dx = x - position.x, dz = z - position.z;
-        const float distance = dx * dx + dz * dz;
-        if (distance > nearest) continue;
-        nearest = distance;
+        // 近い順は二乗しても同じ。候補ごとに平方根を計算せずに済む。
+        const float squaredMetres = dx * dx + dz * dz;
+        if (squaredMetres > nearestSquaredMetres) continue;
+        nearestSquaredMetres = squaredMetres;
         m_selected = index;
     }
     if (m_selected)
@@ -457,7 +467,7 @@ void SceneMapWindow::Select(POINT mouse)
 }
 
 // ドラッグ量を地図の縮尺で世界の量へ直し、ずらしへ足す。
-// 前提: 選択中の物があること。開始時のずらしを基準にするので、途中で縮尺が変わっても跳ばない。
+// マウスを押した位置からの移動量を毎回計算する。同じ移動を二度足さないため。
 void SceneMapWindow::Drag(POINT mouse)
 {
     RECT bounds{};
@@ -470,7 +480,10 @@ void SceneMapWindow::Drag(POINT mouse)
     const float requestedX = m_dragInitialOffset.x + dragXMetres;
     const float requestedZ = m_dragInitialOffset.z - dragZMetres;
     const auto current = m_layout->Offset(stage, m_objects[*m_selected].id);
-    Nudge(requestedX - current.x, 0.0f, requestedZ - current.z);
+    // Nudge は目標位置ではなく、今いる場所から動く量を受け取る。高さは変えない。
+    const float remainingX = requestedX - current.x;
+    const float remainingZ = requestedZ - current.z;
+    Nudge(remainingX, 0.0f, remainingZ);
 }
 
 // 選択中の物を少し動かす。空の場面は広いので、許す量も大きくする。
@@ -491,6 +504,7 @@ void SceneMapWindow::Nudge(float dx, float dy, float dz)
         std::clamp(old.z + dz, -horizontal, horizontal)};
     if (!m_layout->SetOffset(stage, model.id, next)) return;
 
+    // 地図の端では指定した量を全部動かせない。実際に保存できた差だけ表示に反映する。
     model.position.x += next.x - old.x;
     model.position.y += next.y - old.y;
     model.position.z += next.z - old.z;
@@ -539,11 +553,15 @@ void SceneMapWindow::VerifyEdits(const std::filesystem::path& evidence)
         const auto rect = MapRect(client);
         const float scale = MapScale(rect, m_mapWidth, m_mapDepth);
         const auto start = m_objects.front().position;
-        const auto x = std::lround((rect.left + rect.right) * 0.5f + (start.x - m_centerX) * scale);
-        const auto y = std::lround((rect.top + rect.bottom) * 0.5f - (start.z - m_centerZ) * scale);
+        // テスト用のクリック位置を、実際のモデルの座標から求める。
+        const float centreX = (rect.left + rect.right) * 0.5f;
+        const float centreY = (rect.top + rect.bottom) * 0.5f;
+        const auto x = std::lround(centreX + (start.x - m_centerX) * scale);
+        const auto y = std::lround(centreY - (start.z - m_centerZ) * scale);
         SendMessageW(m_window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
         if (!m_selected) throw std::runtime_error("The map did not select a model.");
         const auto id = m_objects[*m_selected].id;
+        // 右下へドラッグしてからPage Upで持ち上げる。Xと高さは増え、奥行きは減るはず。
         SendMessageW(m_window, WM_LBUTTONUP, 0, MAKELPARAM(x + 32, y + 12));
         SendMessageW(m_window, WM_KEYDOWN, VK_PRIOR, 0);
 

@@ -1,11 +1,4 @@
-﻿// ============================================================
-// ファイル: CameraInput.cpp
-// 一時停止中の自由カメラ入力。止めた画を見回すためのもので、再生に戻れば元のカメラへ帰る。
-// 映像の流れそのものは壊さない。
-// ============================================================
-
-// 一時停止中の自由カメラ入力。再生に戻れば元のカメラへ帰るので、映像の流れは壊さない。
-
+﻿// 一時停止中の操作だけを自由カメラに渡す。本編のカメラ位置は変更しない。
 #include "AppShared.h"
 
 #include <Windows.h>
@@ -15,11 +8,7 @@
 
 namespace App
 {
-	// ---- 自由カメラの入口 ----
-	// 仕様: 押したままのキーとマウスの掴みを全部離す。
-	// 所有権: windowは本窓の借り物。キャプチャを持っているときだけ返す。
-	// 呼ぶ場面: フォーカスを失ったとき、モードが切り替わるとき。押しっぱなしを残さないため。
-	// 一時停止中だけ自由カメラで見回せる。再生に戻るときは元のカメラへ帰すので、映像の流れを壊さない。
+	// 別のウィンドウでキーを離すと、この画面には通知が来ない。切り替え時に入力を消しておく。
 	void ReleaseCameraInput(HWND window)
 	{
 
@@ -29,8 +18,7 @@ namespace App
 	}
 
 	// 今の再生状態から、自由カメラを使ってよいかを決め直す。
-	// 仕様: 本編の場面で一時停止中だけ有効。有効化の瞬間に今のカメラ位置へ錨を下ろす。
-	// 前提: 場面や再生状態が変わるたびに呼ぶ。呼ばないと古い判定が残る。
+	// 一時停止した瞬間の位置と向きから操作を始める。タイトルと終了画面では使わない。
 	void UpdateCameraMode(HWND window)
 	{
 		ReleaseCameraInput(window);
@@ -59,6 +47,7 @@ namespace App
 	const CameraState* UpdateInspectionCamera(float seconds)
 	{
 		if (!g_freeCameraActive) return nullptr;
+		// 右だけなら1、左だけなら−1。左右を同時に押すと差が0になり、横には動かない。
 		const auto axis = [](CameraKey positive, CameraKey negative)
 		{
 			return static_cast<float>(g_cameraKeys[positive]) - static_cast<float>(g_cameraKeys[negative]);

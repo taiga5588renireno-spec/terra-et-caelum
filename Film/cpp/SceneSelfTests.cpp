@@ -6,6 +6,7 @@
 
 #include "SceneSelfTests.h"
 #include "AppShared.h"
+#include "FreeCamera.h"
 
 #include "AudioTrack.h"
 #include "DiagnosticReport.h"
@@ -312,6 +313,25 @@ int RunSequenceSelfTest()
 	if (App::EvaluateTitleFrame(stormStart - oneFrame).postProcess.blackBlend != 0 ||
 		App::EvaluateTitleFrame(stormStart).postProcess.blackBlend != 0 ||
 		App::EvaluateTitleFrame(loopEnd).postProcess.blackBlend != 1) return 54;
+
+	// 前進と斜め移動で、同じ時間に進む距離が変わらないことを確認する。
+	CameraState origin{};
+	origin.rotation = {0, 0, 0, 1};
+	FreeCamera camera;
+	camera.Anchor(origin);
+	camera.Move(0, 0, 1, 0.02f, false);
+	const float straightDistance = camera.State().position[2];
+	camera.Anchor(origin);
+	camera.Move(1, 0, 1, 0.02f, false);
+	const auto diagonal = camera.State().position;
+	const float diagonalDistance = std::hypot(diagonal[0], diagonal[2]);
+	if (std::abs(straightDistance - 0.06f) > 0.00001f ||
+		std::abs(diagonalDistance - straightDistance) > 0.00001f) return 55;
+
+	// 1秒止まっても、一歩は通常速度の0.05秒分（0.15）までに収まる。
+	camera.Anchor(origin);
+	camera.Move(0, 0, 1, 1.0f, false);
+	if (std::abs(camera.State().position[2] - 0.15f) > 0.00001f) return 56;
 
 	if (!IceSceneContract()) return 32;
 	if (!ForestCameraContract()) return 47;
