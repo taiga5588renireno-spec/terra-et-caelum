@@ -19,7 +19,7 @@
 
 **計測記録**　木の距離に応じて形の細かさを変え、1枚の処理時間を20.17 msから16.66 msに短縮しました。雲の描画だけを測った値は3.39 msです（Preview 1080p、RTX 3050 Laptop）。[測定条件と残る課題](docs/performance.md)
 
-[一枚の絵をコードで追う](docs/architecture.md) · [作品を動かすための配布物](https://github.com/taiga5588renireno-spec/terra-et-caelum/releases)
+[一枚の絵をコードで追う](docs/architecture.md) · [カメラ・地図編集・葉の縮小・音の実装](docs/architecture.md#操作や音をコードで追う) · [自動テスト](docs/architecture.md#動作を確かめる) · [作品を動かすための配布物](https://github.com/taiga5588renireno-spec/terra-et-caelum/releases)
 
 ## 必要な環境
 
