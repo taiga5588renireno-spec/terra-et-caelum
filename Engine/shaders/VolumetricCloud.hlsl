@@ -278,10 +278,14 @@ VolumeOutput MarchPS(Pixel input)
             float3 tint=lerp(float3(.75f,.86f,1.16f),float3(.94f,.31f,1.4f),LightningSettings.z);
             light+=tint*(core+scatter)*LightningPositionFlash.w;
         }
-        float weight=transmittance*opacity;
-        radiance+=weight*light;weightedDistance+=weight*distance;totalWeight+=weight;
-        transmittance*=1-opacity;
+        // 手前の雲を通り抜けた光の割合が transmittance。奥の雲ほど手前に隠れて見えにくい。
+        float weight = transmittance * opacity;
+        radiance += weight * light;
+        weightedDistance += weight * distance;
+        totalWeight += weight;
+        transmittance *= 1 - opacity;
     }
+    // 空まで光が全部通れば透明。通らなかった割合を雲の濃さとして残す。
     result.Color=float4(radiance,1-transmittance);
     result.Metadata.x=totalWeight>.001f ? weightedDistance/totalWeight : 0;
     return result;
@@ -294,7 +298,9 @@ VolumeOutput TemporalPS(Pixel input)
     if(Temporal.x<.5f || result.Metadata.x<=0)return result;
     float3 ray=normalize(World(input.UV,1)-CameraTime.xyz);
 
+    // 前の一枚に同じ雲が映っていた場所を探す。カメラだけを追うと、風で動いた雲に残像が出る。
     float3 advectedPosition = CameraTime.xyz + ray * result.Metadata.x;
+    // 今の風で流れた分を引き、前の時刻までに流れた分だけ戻す。
     float3 noisePosition = advectedPosition - WindAndClearing.xyz * CameraTime.w;
     float3 p = noisePosition + PreviousWind.xyz * PreviousCamera.w;
     float4 previousClip=mul(float4(p,1),PreviousViewProjection);
