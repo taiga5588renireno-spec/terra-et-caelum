@@ -84,6 +84,9 @@
     <ClCompile Include="cpp\SceneSelfTests.cpp">
       <Filter>cpp</Filter>
     </ClCompile>
+    <ClCompile Include="cpp\LoadingScreen.cpp">
+      <Filter>cpp</Filter>
+    </ClCompile>
     <ClCompile Include="cpp\TitleFrame.cpp">
       <Filter>cpp</Filter>
     </ClCompile>
@@ -98,6 +101,9 @@
     <ClCompile Include="..\Engine\cpp\RendererCapture.cpp"><Filter>cpp</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="h\LoadingScreen.h">
+      <Filter>h</Filter>
+    </ClInclude>
     <ClInclude Include="h\AppShared.h">
       <Filter>h</Filter>
     </ClInclude>

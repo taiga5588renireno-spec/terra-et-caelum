@@ -133,6 +133,13 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
         return result;
     }
     result.mips.push_back(std::move(first));
+    // 入力は8ビットなので、同じ変換式を256通りだけ計算して全ミップで共有する。
+    static const auto linearColor = [] {
+        std::array<float, 256> table{};
+        for (size_t i = 0; i < table.size(); ++i)
+            table[i] = DecodeSrgbChannel(static_cast<float>(i) / 255.f);
+        return table;
+    }();
     // 葉の画像には透明なすき間がある。縮小しても葉が消えないよう、元の見える面積の割合を覚える。
     const float coverage = cutoff > 0 ? AlphaCoverage(result.mips.front(), cutoff) : 0;
     // ここからミップ生成。sourceはresult.mips末尾への参照なので、nextを作り終えるまで
@@ -163,7 +170,7 @@ AssetTexture LoadAssetTexture(const std::filesystem::path &path, TextureRole rol
                             // 色は光の強さに、表面の向きは正負のある値に戻してから平均する。透明度はそのまま使う。
                             float value = source.pixels[sourceByteOffset + c] / 255.f;
                             if (c < 3 && role == TextureRole::Albedo)
-                                value = DecodeSrgbChannel(value);
+                                value = linearColor[source.pixels[sourceByteOffset + c]];
                             if (c < 3 && role == TextureRole::Normal)
                                 value = value * 2 - 1;
                             average[c] += value * .25f;

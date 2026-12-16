@@ -135,7 +135,9 @@
     <ClCompile Include="cpp\CameraInput.cpp" />
     <ClCompile Include="cpp\ExportTools.cpp" />
     <ClCompile Include="cpp\PerformanceWindow.cpp" />
+    <ClCompile Include="cpp\LoadingScreen.cpp" />
     <ClCompile Include="cpp\TitleFrame.cpp" />
+    <ClInclude Include="h\LoadingScreen.h" />
     <ClInclude Include="h\AppShared.h" />
     <ClInclude Include="h\PlaybackScheduler.h" />
   </ItemGroup>

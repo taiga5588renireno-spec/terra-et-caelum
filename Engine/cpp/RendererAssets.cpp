@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <future>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -389,38 +390,44 @@ void Renderer::CreateProductionAssets()
         {
             ProductionMaterial gpu;
             gpu.material = material;
-            for (size_t channel = 0; channel < 3; ++channel)
+            // 色・法線・材質を並行して展開する。GPUへの転送は描画スレッドに限定する。
+            std::array<std::future<AssetTexture>, 3> decoded;
+            std::array<decltype(textureCache)::iterator, 3> entries;
+            for (size_t channel = 0; channel < decoded.size(); ++channel)
             {
-                const auto key = material.textures[channel].empty()
-                                     ? std::filesystem::path(L"fallback" + std::to_wstring(channel))
-                                     : material.textures[channel];
+                const auto& path = material.textures[channel];
+                const auto key = path.empty() ? std::filesystem::path(L"fallback" + std::to_wstring(channel)) : path;
                 const float cutoff = channel == 0 && material.cutout ? material.alphaCutoff : 0;
-                const auto cacheKey = std::make_tuple(key, channel, cutoff);
-                const auto cached = textureCache.find(cacheKey);
-                if (cached != textureCache.end())
-                    gpu.textures[channel] = cached->second;
-                else
+                auto [entry, inserted] = textureCache.try_emplace(std::make_tuple(key, channel, cutoff));
+                entries[channel] = entry;
+                if (inserted)
+                {
+                    const auto policy = path.empty() ? std::launch::deferred : std::launch::async | std::launch::deferred;
+                    decoded[channel] = std::async(policy, LoadAssetTexture, path, static_cast<TextureRole>(channel), cutoff);
+                }
+            }
+            for (size_t channel = 0; channel < decoded.size(); ++channel)
+            {
+                auto& resource = entries[channel]->second;
+                if (decoded[channel].valid())
                 {
                     AssetTexture image;
                     try
                     {
-                        image = LoadAssetTexture(material.textures[channel], static_cast<TextureRole>(channel),
-                                                 cutoff);
-                        // 板のテクスチャは決まった並びの図鑑（アトラス）前提。
-                        // サイズが違うと切り取る位置が全部ずれるので、ここで弾く。
-                        if(impostor&&(image.mips.front().width!=4096||image.mips.front().height!=2560))
+                        image = decoded[channel].get();
+                        if (impostor && (image.mips.front().width != 4096 || image.mips.front().height != 2560))
                             throw std::runtime_error("Tree impostor atlas must contain 8 by 5 tiles of 512 pixels.");
                     }
-                    catch (const std::exception &error)
+                    catch (const std::exception& error)
                     {
                         OutputDebugStringA(error.what());
                         invalidImpostor |= impostor;
                         image = LoadAssetTexture({}, static_cast<TextureRole>(channel));
                     }
-                    gpu.textures[channel] = UploadAssetTexture(image, &textureBatch);
-                    gpu.textures[channel]->SetName(key.c_str());
-                    textureCache.emplace(cacheKey, gpu.textures[channel]);
+                    resource = UploadAssetTexture(image, &textureBatch);
+                    resource->SetName(std::get<0>(entries[channel]->first).c_str());
                 }
+                gpu.textures[channel] = resource;
             }
             model.materials.push_back(static_cast<UINT>(m_productionMaterials.size()));
             m_productionMaterials.push_back(std::move(gpu));

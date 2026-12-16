@@ -15,6 +15,7 @@
 #include "SceneSelfTests.h"
 #include "SceneMapWindow.h"
 #include "AppShared.h"
+#include "LoadingScreen.h"
 #include "PlaybackScheduler.h"
 
 #include <Windows.h>
@@ -489,6 +490,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 
 	try
 	{
+		// DirectXの準備中も応答できるよう、ロード画面に専用のスレッドを使う。
+		// 関数を途中で抜けても jthread が停止と終了待ちを引き受ける。
+		std::jthread loading;
+		if (!g_unattended && !profileEnabled && !gpuCapture && showCommand != SW_HIDE)
+			loading = std::jthread(LoadingScreen::Show, instance);
+
 		std::optional<DiagnosticReport::ProfileProgress> profileProgress;
 		if (profileEnabled)
 		{
@@ -519,6 +526,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 			}
 			g_renderer->SetSceneLayout(g_sceneLayout);
 		}
+		if (LoadingScreen::Cancelled())
+		{
+			g_audio.reset();
+			g_renderer.reset();
+			DestroyWindow(window);
+			return 0;
+		}
+		LoadingScreen::SetStage(LoadingScreen::Stage::Audio);
 		const bool muteForProfiling = profileEnabled && !profile.fullFilm;
 		const bool mutePlaybackAudio = mute || renderWithoutInteraction || muteForProfiling;
 		g_audio = std::make_unique<AudioSystem>(AudioFolder(), bgmPath, mutePlaybackAudio);
@@ -735,6 +750,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		}
 		// ---- 通常再生 ----
 		// ここから通常再生。タイトルで待つか、本編を進めるかを毎フレーム決める。
+		if (LoadingScreen::Cancelled())
+		{
+			g_audio.reset();
+			g_renderer.reset();
+			DestroyWindow(window);
+			return 0;
+		}
+		LoadingScreen::SetStage(LoadingScreen::Stage::FirstFrame);
 		ShowWindow(window, g_unattended ? SW_HIDE : profile.fullFilm ? SW_SHOWNORMAL : showCommand);
 		if (profile.fullFilm && !profile.hiddenFullFilm)
 		{
@@ -869,7 +892,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 					g_profileLoopCursor = (g_profileLoopCursor + 1) % g_profileLoopIntervals.size();
 					g_profileLoopCount = std::min(g_profileLoopCount + 1, g_profileLoopIntervals.size());
 				}
-				firstLoopFrame = false;
 				if (gpuCapture) BeginGpuCapture(window,gpuCaptureTemplate);
 				if (g_titleMode)
 					g_renderer->Render(frame);
@@ -880,6 +902,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 					g_renderer->Render(frame, g_editorMode ? UpdateInspectionCamera(deltaSeconds) : nullptr);
 				}
 				else g_renderer->Render(frame, UpdateInspectionCamera(deltaSeconds));
+				// 初回の画像を表示側へ渡してからロード画面を閉じる。
+				if (firstLoopFrame && loading.joinable())
+				{
+					loading.request_stop();
+					if (LoadingScreen::Cancelled()) PostMessageW(window, WM_CLOSE, 0, 0);
+				}
+				firstLoopFrame = false;
 				if (gpuCapture) EndGpuCapture(window);
 				const auto afterRender = measureLoopWork ? LoopClock::now() : LoopClock::time_point{};
 				// 計測中は結果を集め切ってから終える。途中で切ると、重い場面ほど記録から漏れる。
