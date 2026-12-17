@@ -82,7 +82,8 @@ public:
 	// windowは借り物で所有しない。width／heightは初期の描画サイズ。
 	// 生成順はデバイス→ターゲット→パイプライン。失敗時は例外で知らせる前提。
 	// 破棄前にGPU完了を待ち、所有するComPtrと各担当を逆順に解放する。
-	Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu, bool titlePresentation, bool displayPacing);
+	Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu, bool titlePresentation, bool displayPacing,
+		QualityPreset quality);
 	~Renderer();
 
 	Renderer(const Renderer&) = delete;

@@ -411,6 +411,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 	if ((!cloudEvidenceFolder.empty() && !cloudSelfTest) ||
 		(cloudCaptureSequence && (!cloudSelfTest || cloudEvidenceFolder.empty())) ||
 		(cloudSelfTest && (capture || renderSelfTest || debugGBuffer || shadowDemo || postDemo || assetDemo))) return 2;
+	// EXEを直接開いたときはフルHDで再生する。モニターの広さで描画負荷が変わらないようにする。
+	if (noArguments)
+	{
+		quality = QualityPreset::High;
+		renderWidth = 1920;
+		renderHeight = 1080;
+		explicitRenderSize = true;
+	}
 	if (profileEnabled && !explicitRenderSize)
 	{
 
@@ -516,7 +524,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		const bool displayPacing = !g_unattended && !gpuCapture && (!profileEnabled || profile.vsync);
 		g_renderer = std::make_unique<Renderer>(window,
 			g_fixedInternalSize ? renderWidth : clientWidth,
-			g_fixedInternalSize ? renderHeight : clientHeight, showCinematicMenu, g_titleMode, displayPacing);
+			g_fixedInternalSize ? renderHeight : clientHeight, showCinematicMenu, g_titleMode, displayPacing, quality);
 		if (!g_titleMode && !g_unattended && !profileEnabled)
 		{
 			try { g_sceneLayout.Load(SceneLayout::StoragePath()); }
@@ -545,7 +553,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		const bool measureFromFirstFrame = profileEnabled && profile.warmupFrames == 0;
 		g_renderer->SetProfilerEnabled(measureInteractiveCaption || runVisualSelfTest || measureFromFirstFrame);
 		g_renderer->SetLightMask(lightMask);
-		g_renderer->SetQuality(quality);
 		g_renderer->SetShadowsEnabled(shadowsEnabled);
 		g_renderer->SetShadowDemo(shadowDemo);
 		g_renderer->SetBloomEnabled(bloomEnabled);

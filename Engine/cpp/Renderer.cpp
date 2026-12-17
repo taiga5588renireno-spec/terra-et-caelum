@@ -127,9 +127,11 @@ namespace
 // 所有権: 資源はRendererのComPtr、各パスはunique_ptrで持つ。windowは借り物で、
 // スワップチェーンが生きている間ウィンドウも生きている前提。生成順は依存順で変えない。
 Renderer::Renderer(HWND window, UINT width, UINT height, bool showCinematicMenu,
-	bool titlePresentation, bool displayPacing)
+	bool titlePresentation, bool displayPacing, QualityPreset quality)
 	: m_width(width), m_height(height)
 {
+	// 最初から選んだ解像度で影を作る。起動中にGPUを待って作り直す必要がなくなる。
+	m_quality = quality;
 	m_titlePresentation = titlePresentation;
 	CreateDeviceAndSwapChain(window, width, height, displayPacing);
 	CreateRenderTargets();

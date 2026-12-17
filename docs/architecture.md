@@ -4,7 +4,7 @@
 
 ## 1　どの景色を映すか
 
-[Main.cpp](../Film/cpp/Main.cpp#L837) で、タイトルと本編のどちらから今回の一枚を受け取るかを決めます。
+[Main.cpp](../Film/cpp/Main.cpp#L867) で、タイトルと本編のどちらから今回の一枚を受け取るかを決めます。
 受け渡すのは「どの景色を、どこから、どんな光で見るか」をまとめた **SequenceFrame** です。
 
 [TitleFrame.cpp](../Film/cpp/TitleFrame.cpp#L22) は、起動からの時間を48秒で割った余りを使います。
@@ -25,7 +25,7 @@
 
 ## 3　川底と、川に映る森を重ねる
 
-[Render](../Engine/cpp/Renderer.cpp#L306) で描く順番を決め、[RecordWaterPass](../Engine/cpp/RendererPasses.cpp#L645) で水面を描く準備をします。
+[Render](../Engine/cpp/Renderer.cpp#L308) で描く順番を決め、[RecordWaterPass](../Engine/cpp/RendererPasses.cpp#L645) で水面を描く準備をします。
 各点の色を決める計算は [Water.hlsl](../Engine/shaders/Water.hlsl#L383) にあります。
 
 水面を横から見るほど、木の映り込みが強くなります。反射が3割の点では、水を通って届く色は残りの7割です。
@@ -33,8 +33,8 @@
 
 ## 4　描き終わる前に、次の絵で上書きしない
 
-[SubmitFrame](../Engine/cpp/Renderer.cpp#L804) でCPUがGPUに描画を頼み、命令の最後に通し番号を付けます。
-例えば、使いたい作業場所の番号が12で、GPUが11までしか終えていなければ、[WaitForFrame](../Engine/cpp/Renderer.cpp#L959) は12の完了通知を待ちます。すでに12以上ならそのまま進みます。
+[SubmitFrame](../Engine/cpp/Renderer.cpp#L806) でCPUがGPUに描画を頼み、命令の最後に通し番号を付けます。
+例えば、使いたい作業場所の番号が12で、GPUが11までしか終えていなければ、[WaitForFrame](../Engine/cpp/Renderer.cpp#L961) は12の完了通知を待ちます。すでに12以上ならそのまま進みます。
 
 画面が遅れたときは、表示を頼む **Present** の待ち時間、作業場所が空くまでの待ち時間、[GPUが実際に描いた時間](../Engine/cpp/GpuProfiler.cpp#L282) を見比べます。CPUとGPUは同時に動けるので、三つを単純に足すと同じ時間を二度数える場合があります。
 
@@ -54,7 +54,7 @@
 
 ### 遠くの葉が消えるのを防ぐ
 
-[AssetTexture.cpp](../Engine/cpp/AssetTexture.cpp#L136) では、遠くにある木のために、小さくした葉の画像も用意します。透明なすき間と葉をまとめて平均すると、葉まで半透明になり、描画時にすき間と判定されることがあります。そこで、縮小前と同じくらいの面積が葉として残るように、透明度の値に掛ける倍率を探します。
+[AssetTexture.cpp](../Engine/cpp/AssetTexture.cpp#L143) では、遠くにある木のために、小さくした葉の画像も用意します。透明なすき間と葉をまとめて平均すると、葉まで半透明になり、描画時にすき間と判定されることがあります。そこで、縮小前と同じくらいの面積が葉として残るように、透明度の値に掛ける倍率を探します。
 
 ### 雷が光ってから音が届くまで
 

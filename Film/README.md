@@ -4,7 +4,7 @@
 
 氷上の滑走跡から森林、雲海、嵐、晴れ間を巡るリアルタイム映像作品です。
 
-- [起動と再生](cpp/Main.cpp#L837) → [タイトルの48秒](cpp/TitleFrame.cpp#L22) → [境目のテスト](cpp/SceneSelfTests.cpp#L296)
+- [起動と再生](cpp/Main.cpp#L867) → [タイトルの48秒](cpp/TitleFrame.cpp#L22) → [境目のテスト](cpp/SceneSelfTests.cpp#L296)
 - [シーンの進行とカメラ](cpp/CinematicSequence.cpp)
 - [シーンの描画設定](cpp/CinematicScene.cpp)
 - [素材の一覧と音の設定](Assets)
