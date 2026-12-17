@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 // ファイル: ProductionAssets.cpp
 // .fmeshを読み、壊れた素材を描画へ渡さない。描画範囲とチャンクもここで作る。
 // 外部ファイル前提で上限と整合を全部見る。読めたものだけAssetMeshで返す。
@@ -242,8 +242,49 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
         }
 
 
+        // 枝の高さで三角形をまとめる。境界は頂点全体から求め、風で揺れる幅も含める。
+        const bool splitTree = mesh.name == "broadleaf_tree" || mesh.name.starts_with("fir_tree_cached_") ||
+            mesh.name.starts_with("fir_tree_coarse_");
+        if (splitTree && count >= 3072)
+        {
+            const auto low = range.bounds.minimum;
+            const auto high = range.bounds.maximum;
+            const auto cell = [](float sum, float start, float end, int divisions) {
+                const float span = std::max(end - start, .001f);
+                const float position = (sum / 3.f - start) / span;
+                return static_cast<int>(std::clamp(position, 0.f, .99999f) * divisions);
+            };
+            std::array<std::vector<std::uint32_t>, 12> bins;
+            for (std::uint32_t offset = 0; offset < count; offset += 3)
+            {
+                const auto* tri = mesh.indices.data() + firstIndex + offset;
+                const auto& a = mesh.vertices[tri[0]].position;
+                const auto& b = mesh.vertices[tri[1]].position;
+                const auto& c = mesh.vertices[tri[2]].position;
+                const int y = cell(a.y + b.y + c.y, low.y, high.y, 12);
+                auto& indices = bins[y];
+                indices.insert(indices.end(), tri, tri + 3);
+            }
+            auto first = firstIndex;
+            for (const auto& indices : bins)
+            {
+                if (indices.empty()) continue;
+                const auto length = static_cast<std::uint32_t>(indices.size());
+                std::copy(indices.begin(), indices.end(), mesh.indices.begin() + first);
+                auto bounds = boundsFor(first, length);
+                constexpr float breezeMargin = .06f;
+                auto& min = bounds.minimum;
+                auto& max = bounds.maximum;
+                min = {min.x - breezeMargin, min.y - breezeMargin, min.z - breezeMargin};
+                max = {max.x + breezeMargin, max.y + breezeMargin, max.z + breezeMargin};
+                range.chunks.push_back({{first, length}, bounds});
+                first += length;
+            }
+            continue;
+        }
+
         const bool terrain = mesh.name == "forest_terrain";
-        const bool tree = mesh.name == "broadleaf_tree" || mesh.name.starts_with("fir_tree_cached_") ||
+        const bool tree =
             mesh.name.starts_with("perf_fir_tree_");
         const std::uint32_t ChunkIndices = (terrain ? 512u : 4096u) * 3;
         if ((!tree && !terrain) || count <= ChunkIndices) continue;
