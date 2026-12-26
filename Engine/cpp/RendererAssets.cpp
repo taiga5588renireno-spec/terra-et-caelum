@@ -363,10 +363,10 @@ void Renderer::CreateProductionAssets()
             [](const auto& material){return std::any_of(material.textures.begin(),material.textures.end(),
                 [](const auto& path){return path.empty();});});
 
-        // 通常のモデルは頂点を詰めた形で持つ。メモリと帯域を減らすため。
-        // 水面と板は描画側が別の頂点形式を前提にしているので詰めない。
-        const bool packedVertices = !impostor && model.mesh.name != "forest_water";
-        model.vertexStride = packedVertices ? sizeof(PackedTreeVertex) : sizeof(SceneVertex);
+        // 水面と遠景の板は専用シェーダーが通常の頂点形式を使う。
+        // それ以外は色の違いを調べ、1頂点につき32または48バイトだけ送る。
+        if (!impostor && model.mesh.name != "forest_water")
+            model.layout = CanShareTreeColors(model.mesh) ? VertexLayout::SharedColor : VertexLayout::Colored;
         // 頂点数が収まるならインデックスは16bitで足りる。その分だけ転送も読みも軽い。
         constexpr std::size_t maxVerticesFor16BitIndices = static_cast<std::size_t>(UINT16_MAX) + 1;
         if (model.mesh.vertices.size() <= maxVerticesFor16BitIndices)
@@ -381,7 +381,7 @@ void Renderer::CreateProductionAssets()
             ProceduralGeometry geometry;
             geometry.vertices = std::move(model.mesh.vertices);
             geometry.indices = std::move(model.mesh.indices);
-            UploadMeshBuffers(geometry, model.vertices, model.indices, packedVertices, model.indexFormat);
+            UploadMeshBuffers(geometry, model.vertices, model.indices, model.layout, model.indexFormat);
         }
         const auto name = relative.wstring();
         model.vertices->SetName((name + L" vertices").c_str());

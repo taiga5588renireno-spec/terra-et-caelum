@@ -189,9 +189,10 @@ private:
 	void CreateShadowMaps();
 	void CreatePipeline();
 	void CreateMeshBuffers();
-	void UploadMeshBuffers(const ProceduralGeometry& geometry,
+	enum class VertexLayout { Scene, Colored, SharedColor };
+    void UploadMeshBuffers(const ProceduralGeometry& geometry,
 		Microsoft::WRL::ComPtr<ID3D12Resource>& vertexBuffer,
-		Microsoft::WRL::ComPtr<ID3D12Resource>& indexBuffer, bool usePackedVertices = false,
+		Microsoft::WRL::ComPtr<ID3D12Resource>& indexBuffer, VertexLayout layout = VertexLayout::Scene,
 		DXGI_FORMAT indexFormat = DXGI_FORMAT_R32_UINT);
 	void CreateCheckerTexture();
 	void CreateProductionAssets();
@@ -293,7 +294,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices;
 		DXGI_FORMAT indexFormat = DXGI_FORMAT_R32_UINT;
 		std::vector<UINT> materials;
-		UINT vertexStride = sizeof(SceneVertex);
+		VertexLayout layout = VertexLayout::Scene;
 	};
 	struct ProductionMaterial
 	{

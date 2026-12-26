@@ -579,12 +579,13 @@ void Renderer::CreatePipeline()
 	Check(m_device->CreateGraphicsPipelineState(&staticTreePipeline,IID_PPV_ARGS(&m_treeStaticPipeline)), "Create static tree pipeline");
 
 // パック済み頂点は要素を減らして転送量を下げる。木の本数が多い場面では、頂点の太さがそのまま効く。
-	const D3D12_INPUT_ELEMENT_DESC packedElements[]{
-		{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
-		{"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
-		{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,24,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
-		{"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,32,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
-	auto packedPipeline=pipeline;
+	// 位置・法線・UVはスロット0。色だけはスロット1から読み、材質単位で共有できるようにする。
+    const D3D12_INPUT_ELEMENT_DESC packedElements[]{
+        {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(PackedTreeVertex,position),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+        {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(PackedTreeVertex,normal),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+        {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,offsetof(PackedTreeVertex,uv),D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+        {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
+    auto packedPipeline=pipeline;
 	packedPipeline.InputLayout={packedElements,static_cast<UINT>(std::size(packedElements))};
 	Check(LoadPlaybackShader(shaderPath.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"VSPackedTree","vs_5_0",compileFlags,0,&vertexShader,&errorBlob),"Compile packed tree vertex shader");
@@ -681,23 +682,35 @@ void Renderer::CreateMeshBuffers()
 // コピーの完了を待ってから戻るので、戻った時点で描画に使えて、アップロード用も解放してよい。
 // Mapした領域はUnmapしてからコピーを積む。
 void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
-	ComPtr<ID3D12Resource>& vertexBuffer, ComPtr<ID3D12Resource>& indexBuffer, bool usePackedVertices,
+	ComPtr<ID3D12Resource>& vertexBuffer, ComPtr<ID3D12Resource>& indexBuffer, VertexLayout layout,
 	DXGI_FORMAT indexFormat)
 {
 	const auto& vertices = geometry.vertices;
 	const auto& indices = geometry.indices;
 	const D3D12_HEAP_PROPERTIES defaultHeap = HeapProperties(D3D12_HEAP_TYPE_DEFAULT);
 	const D3D12_HEAP_PROPERTIES uploadHeap = HeapProperties(D3D12_HEAP_TYPE_UPLOAD);
-	std::vector<PackedTreeVertex> packedVertices;
-	if (usePackedVertices)
-	{
-		packedVertices.reserve(vertices.size());
-		for (const auto& vertex : vertices) packedVertices.push_back(PackTreeVertex(vertex));
-	}
-// 頂点数が収まるメッシュは16bitインデックスにする。メモリと転送を半分にできる所はしておく。
-	const bool use16BitIndices = indexFormat == DXGI_FORMAT_R16_UINT;
-	const UINT64 vertexBytes = vertices.size() * (usePackedVertices ? sizeof(PackedTreeVertex) : sizeof(SceneVertex));
-	const UINT64 indexBytes = indices.size() * (use16BitIndices ? sizeof(std::uint16_t) : sizeof(std::uint32_t));
+	// 元の配列は変えず、GPUに送る分だけ詰め直す。
+    std::vector<PackedTreeVertex> colored;
+    std::vector<CompactTreeVertex> compact;
+    const void* vertexData = vertices.data();
+    size_t dataBytes = vertices.size() * sizeof(SceneVertex);
+    if (layout == VertexLayout::SharedColor)
+    {
+        compact.reserve(vertices.size());
+        for (const auto& vertex : vertices) compact.push_back(PackCompactTreeVertex(vertex));
+        vertexData = compact.data();
+        dataBytes = compact.size() * sizeof(CompactTreeVertex);
+    }
+    else if (layout == VertexLayout::Colored)
+    {
+        colored.reserve(vertices.size());
+        for (const auto& vertex : vertices) colored.push_back(PackTreeVertex(vertex));
+        vertexData = colored.data();
+        dataBytes = colored.size() * sizeof(PackedTreeVertex);
+    }
+    const bool use16BitIndices = indexFormat == DXGI_FORMAT_R16_UINT;
+    const UINT64 vertexBytes = dataBytes + (compact.empty() ? 0 : sizeof(SharedTreeColors));
+    const UINT64 indexBytes = indices.size() * (use16BitIndices ? sizeof(std::uint16_t) : sizeof(std::uint32_t));
 	const D3D12_RESOURCE_DESC vertexDescription = BufferDescription(vertexBytes);
 	const D3D12_RESOURCE_DESC indexDescription = BufferDescription(indexBytes);
 	ComPtr<ID3D12Resource> vertexUpload;
@@ -713,9 +726,10 @@ void Renderer::UploadMeshBuffers(const ProceduralGeometry& geometry,
 	void* mapped = nullptr;
 	const D3D12_RANGE noRead{0, 0};
 	Check(vertexUpload->Map(0, &noRead, &mapped), "Map vertex upload buffer");
-	const void* vertexData = usePackedVertices ? static_cast<const void*>(packedVertices.data()) : vertices.data();
-	std::memcpy(mapped, vertexData, static_cast<size_t>(vertexBytes));
-	vertexUpload->Unmap(0, nullptr);
+	std::memcpy(mapped, vertexData, dataBytes);
+    if (!compact.empty())
+        std::memcpy(static_cast<std::byte*>(mapped) + dataBytes, SharedTreeColors, sizeof(SharedTreeColors));
+    vertexUpload->Unmap(0, nullptr);
 	Check(indexUpload->Map(0, &noRead, &mapped), "Map index upload buffer");
 
 	if (use16BitIndices)

@@ -248,7 +248,8 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 			object.material.uvScale.y, object.material.useVertexMaterial ? 1.0f : 0.0f);
 		UINT tableIndex=reflectionPass?1:0;
 		bool staticOpaqueMesh = false;
-		const bool packedTree=importedObject&&m_productionModels.at(modelIndex).vertexStride==sizeof(PackedTreeVertex);
+		const auto layout = importedObject ? m_productionModels.at(modelIndex).layout : VertexLayout::Scene;
+        const bool packedTree = layout != VertexLayout::Scene;
 		if(importedObject)
 		{
 			const auto& model=m_productionModels.at(modelIndex);
@@ -358,8 +359,21 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 			if (importedObject)
 			{
 				const auto& model = m_productionModels.at(modelIndex);
-				geometryVertices = {model.vertices->GetGPUVirtualAddress(),
-					static_cast<UINT>(model.vertices->GetDesc().Width), model.vertexStride};
+				const auto address = model.vertices->GetGPUVirtualAddress();
+                const auto size = static_cast<UINT>(model.vertices->GetDesc().Width);
+                geometryVertices = {address, size, sizeof(SceneVertex)};
+                if (layout == VertexLayout::SharedColor)
+                {
+                    geometryVertices.StrideInBytes = sizeof(CompactTreeVertex);
+                    geometryVertices.SizeInBytes -= sizeof(SharedTreeColors);
+                }
+                else if (layout == VertexLayout::Colored)
+                {
+                    geometryVertices.StrideInBytes = sizeof(PackedTreeVertex);
+                    constexpr UINT colorOffset = offsetof(PackedTreeVertex, baseColor);
+                    const D3D12_VERTEX_BUFFER_VIEW colors{address + colorOffset, size - colorOffset, sizeof(PackedTreeVertex)};
+                    m_commandList->IASetVertexBuffers(1, 1, &colors);
+                }
 				geometryIndices.BufferLocation = model.indices->GetGPUVirtualAddress();
 				geometryIndices.SizeInBytes = static_cast<UINT>(model.indices->GetDesc().Width);
 				geometryIndices.Format = model.indexFormat;
@@ -383,7 +397,19 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 			activeMesh = bufferMesh;
 			activeModel = modelIndex;
 		}
-		m_commandList->SetGraphicsRootConstantBufferView(2, bindings.frameAddress + offset);
+		// 同じ木でも幹と葉で揺れ方が違うので、材質ごとに色を選び直す。
+        // ストライド0なら、すべての頂点が同じ16バイトを参照する。
+        if (layout == VertexLayout::SharedColor)
+        {
+            const auto& asset = m_productionModels[modelIndex];
+            const auto material = asset.mesh.ranges[rangeIndex].material;
+            const auto colorIndex = asset.mesh.materials[material].cutout ? 1u : 0u;
+            const auto tail = asset.vertices->GetGPUVirtualAddress() + asset.vertices->GetDesc().Width;
+            const auto address = tail - sizeof(SharedTreeColors) + colorIndex * sizeof(XMFLOAT4);
+            const D3D12_VERTEX_BUFFER_VIEW color{address, sizeof(XMFLOAT4), 0};
+            m_commandList->IASetVertexBuffers(1, 1, &color);
+        }
+        m_commandList->SetGraphicsRootConstantBufferView(2, bindings.frameAddress + offset);
 		const auto* model = importedObject ? &m_productionModels.at(modelIndex) : nullptr;
 		const auto submit = [&](MeshRange range)
 		{
