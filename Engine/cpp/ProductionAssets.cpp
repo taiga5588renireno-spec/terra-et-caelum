@@ -245,33 +245,36 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
         // 枝の高さで三角形をまとめる。境界は頂点全体から求め、風で揺れる幅も含める。
         const bool splitTree = mesh.name == "broadleaf_tree" || mesh.name.starts_with("fir_tree_cached_") ||
             mesh.name.starts_with("fir_tree_coarse_");
-        if (splitTree && count >= 3072)
+        constexpr std::uint32_t indicesPerTriangle = 3;
+        constexpr std::uint32_t minimumTrianglesToSplit = 1024;
+        if (splitTree && count / indicesPerTriangle >= minimumTrianglesToSplit)
         {
-            const auto low = range.bounds.minimum;
-            const auto high = range.bounds.maximum;
-            const auto cell = [](float sum, float start, float end, int divisions) {
-                const float span = std::max(end - start, .001f);
-                const float position = (sum / 3.f - start) / span;
-                return static_cast<int>(std::clamp(position, 0.f, .99999f) * divisions);
-            };
-            std::array<std::vector<std::uint32_t>, 12> bins;
+            // 高さを12段に分ける。三角形が段をまたいでも、重心のある段に一度だけ入れる。
+            constexpr size_t bandCount = 12;
+            std::array<std::vector<std::uint32_t>, bandCount> indicesByHeight;
+            const float baseY = range.bounds.minimum.y;
+            const float height = std::max(range.bounds.maximum.y - baseY, .001f);
             for (std::uint32_t offset = 0; offset < count; offset += 3)
             {
                 const auto* tri = mesh.indices.data() + firstIndex + offset;
                 const auto& a = mesh.vertices[tri[0]].position;
                 const auto& b = mesh.vertices[tri[1]].position;
                 const auto& c = mesh.vertices[tri[2]].position;
-                const int y = cell(a.y + b.y + c.y, low.y, high.y, 12);
-                auto& indices = bins[y];
-                indices.insert(indices.end(), tri, tri + 3);
+                const float centreY = (a.y + b.y + c.y) / 3.f;
+                const float fraction = std::clamp((centreY - baseY) / height, 0.f, 1.f);
+                // てっぺんの頂点は高さがちょうど100%なので、最後の段に収める。
+                const size_t band = std::min(static_cast<size_t>(fraction * bandCount), bandCount - 1);
+                auto& indices = indicesByHeight[band];
+                indices.insert(indices.end(), tri, tri + indicesPerTriangle);
             }
             auto first = firstIndex;
-            for (const auto& indices : bins)
+            for (const auto& indices : indicesByHeight)
             {
                 if (indices.empty()) continue;
                 const auto length = static_cast<std::uint32_t>(indices.size());
                 std::copy(indices.begin(), indices.end(), mesh.indices.begin() + first);
                 auto bounds = boundsFor(first, length);
+                // BreezePosition の横揺れは最大で 0.14 m × 0.35。余白を6 cm取り、画面端で枝が消えるのを防ぐ。
                 constexpr float breezeMargin = .06f;
                 auto& min = bounds.minimum;
                 auto& max = bounds.maximum;
@@ -284,8 +287,7 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
         }
 
         const bool terrain = mesh.name == "forest_terrain";
-        const bool tree =
-            mesh.name.starts_with("perf_fir_tree_");
+        const bool tree = mesh.name.starts_with("perf_fir_tree_");
         const std::uint32_t ChunkIndices = (terrain ? 512u : 4096u) * 3;
         if ((!tree && !terrain) || count <= ChunkIndices) continue;
         range.chunks.reserve(1 + (count - 1) / ChunkIndices);
