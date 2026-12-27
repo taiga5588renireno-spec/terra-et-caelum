@@ -298,6 +298,28 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
             range.chunks.push_back({{first, length}, boundsFor(first, length)});
         }
     }
+    // 枝と下草を分割すると、隣の三角形が離れた頂点を読むようになる。
+    // 影・水面反射・通常描画で同じ頂点列を使うため、読み込み時に一度だけ使用順に並べる。
+    const bool forestPlant = mesh.name == "broadleaf_tree" || mesh.name.starts_with("fir_tree_cached_") ||
+        mesh.name.starts_with("fir_tree_coarse_") || mesh.name.starts_with("forest_foliage_");
+    if (forestPlant)
+    {
+        std::vector<std::uint32_t> newIndex(vertexCount, vertexCount);
+        decltype(mesh.vertices) ordered;
+        ordered.reserve(vertexCount);
+        for (auto& index : mesh.indices)
+        {
+            auto& destination = newIndex[index];
+            if (destination == vertexCount)
+            {
+                destination = static_cast<std::uint32_t>(ordered.size());
+                ordered.push_back(mesh.vertices[index]);
+            }
+            index = destination;
+        }
+        // 三角形の順序と頂点の値は保存する。未参照の頂点はGPUへ転送しない。
+        mesh.vertices.swap(ordered);
+    }
     return mesh;
 }
 
