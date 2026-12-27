@@ -780,6 +780,30 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 		InteractiveFramePacer framePacer((!g_unattended && !gpuCapture) || profile.hiddenFullFilm,
 			window, g_renderer->PresentReadyEvent());
 		profile.playbackSchedulingActive = framePacer.UsesPlaybackScheduling();
+		if (noArguments && loading.joinable())
+		{
+			// 最初の描画で発生するドライバーの準備は、再生時計を動かす前に済ませる。
+			auto opening = EvaluateTitleFrame(0.0);
+			opening.postProcess.blackBlend = 1.f;
+			// スワップチェーンとシェーダーが落ち着くまで同じ時刻を描く。
+			constexpr unsigned warmupFrames = 8;
+			for (unsigned i = 0; i < warmupFrames && !LoadingScreen::Cancelled(); )
+			{
+				if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+				{
+					if (message.message == WM_QUIT) break;
+					TranslateMessage(&message);
+					DispatchMessageW(&message);
+					continue;
+				}
+				if (!framePacer.Wait()) continue;
+				g_renderer->SetPresentInterval(framePacer.PresentInterval());
+				g_renderer->Render(opening);
+				++i;
+			}
+			if (LoadingScreen::Cancelled()) PostMessageW(window, WM_CLOSE, 0, 0);
+			framePacer.TakePresentQueueWaitMs();
+		}
 		double titleExitSeconds = 0.0;
 		auto previousFrameTime = std::chrono::steady_clock::now();
 		auto previousCaptionTime = previousFrameTime - std::chrono::seconds(1);
