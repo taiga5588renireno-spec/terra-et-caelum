@@ -277,6 +277,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_lightingPipeline;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_shadowPipeline;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_treeOpaqueShadowPipeline;
+	// 太陽・スポット・点光源の影が、全画素で深度1に初期化済みかを記録する。
+	std::array<bool, 3> m_emptyShadowMaps{};
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_directionalShadow;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_spotShadow;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_pointShadow;

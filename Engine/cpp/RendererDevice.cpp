@@ -410,6 +410,7 @@ void Renderer::SetQuality(QualityPreset preset)
 // 呼ぶ前にGPUが旧影マップを読み終わっている前提。DSVの枠位置は固定の並び。
 void Renderer::CreateShadowMaps()
 {
+	m_emptyShadowMaps.fill(false);
 	const ShadowQuality quality = GetShadowQuality(m_quality);
 	const auto heap = HeapProperties(D3D12_HEAP_TYPE_DEFAULT);
 	const UINT dsvStride = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);

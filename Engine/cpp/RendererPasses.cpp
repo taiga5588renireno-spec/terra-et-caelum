@@ -466,22 +466,30 @@ void Renderer::RecordShadowPass(const RenderContext& context, const PreparedScen
 	auto shadowTiming=MeasureGpuPass("Shadow");
 	std::array<D3D12_RESOURCE_BARRIER, 3> shadowBarriers{};
 	ID3D12Resource* shadowResources[]{m_directionalShadow.Get(), m_spotShadow.Get(), m_pointShadow.Get()};
-	for (UINT index = 0; index < 3; ++index)
+	// 消灯した直後だけ古い影を消す。以降は空のマップを読み取り状態のまま使う。
+	const std::array<bool, 3> lit{
+		context.constants->lightColorIntensity.w > 0.f,
+		context.constants->spotColorIntensity.w > 0.f,
+		context.constants->pointColorIntensity.w > 0.f
+	};
+	UINT barrierCount = 0;
+	for (UINT index = 0; index < lit.size(); ++index)
 	{
-		shadowBarriers[index] = TransitionBarrier(shadowResources[index], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-			D3D12_RESOURCE_STATE_DEPTH_WRITE);
+		if (!lit[index] && m_emptyShadowMaps[index]) continue;
+		shadowBarriers[barrierCount++] = TransitionBarrier(shadowResources[index],
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	}
-
-	m_commandList->ResourceBarrier(3, shadowBarriers.data());
+	if (!barrierCount) return;
+	m_commandList->ResourceBarrier(barrierCount, shadowBarriers.data());
 	m_commandList->SetPipelineState(m_shadowPipeline.Get());
 	const UINT dsvStride = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
 	for (UINT pass = 0; pass < ShadowPassCount; ++pass)
 	{
 		const bool isDirectionalCascade = pass < CascadeCount;
 		const bool isSpotShadow = pass == CascadeCount;
-		const float localLightIntensity = isSpotShadow ? context.constants->spotColorIntensity.w : context.constants->pointColorIntensity.w;
-		const float shadowLightIntensity = isDirectionalCascade ? context.constants->lightColorIntensity.w : localLightIntensity;
-		const bool activeLight = shadowLightIntensity > 0.0f;
+		const UINT lightIndex = isDirectionalCascade ? 0 : (isSpotShadow ? 1 : 2);
+		const bool activeLight = lit[lightIndex];
+		if (!activeLight && m_emptyShadowMaps[lightIndex]) continue;
 		std::string passName;
 		if (m_profilerEnabled)
 		{
@@ -505,8 +513,11 @@ void Renderer::RecordShadowPass(const RenderContext& context, const PreparedScen
 			DrawVisibleScenePass(context.shadowViewProjection[pass], context, prepared, bindings, ScenePass::Shadow, pass);
 	}
 
-	for (auto& barrier : shadowBarriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-	m_commandList->ResourceBarrier(3, shadowBarriers.data());
+	// 点光源の6面をすべて処理してから、次のフレーム用の状態を更新する。
+	for (UINT i = 0; i < lit.size(); ++i) m_emptyShadowMaps[i] = !lit[i];
+	for (UINT i = 0; i < barrierCount; ++i)
+		std::swap(shadowBarriers[i].Transition.StateBefore, shadowBarriers[i].Transition.StateAfter);
+	m_commandList->ResourceBarrier(barrierCount, shadowBarriers.data());
 }
 
 
@@ -608,7 +619,10 @@ void Renderer::RecordDeferredView(const SequenceFrame& frame, const RenderContex
 	}
 	m_commandList->OMSetRenderTargets(4,gHandles.data(),FALSE,&dsv);
 	const float zero[4]{};
-	for (auto handle : gHandles) m_commandList->ClearRenderTargetView(handle,zero,0,nullptr);
+	// 反射は深度1の画素で背景色を返し、色・法線・材質を読まない。
+	// 本画面は空の画素でも後処理が速度を読むため、従来どおり初期化する。
+	if (!reflectionPass)
+		for (auto handle : gHandles) m_commandList->ClearRenderTargetView(handle,zero,0,nullptr);
 	m_commandList->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);
 	m_commandList->RSSetViewports(1,&passViewport);
 	const auto& geometryScissor = reflectionPass ? context.reflectionGeometryRect : passScissor;
