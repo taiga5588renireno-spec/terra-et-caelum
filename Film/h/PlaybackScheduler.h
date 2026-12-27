@@ -62,13 +62,13 @@ namespace App
 			if (m_presentReady && visible && g_borderlessOutput && !g_sceneMap.IsOpen() && !g_performanceWindow)
 			{
 				UpdateDisplayMode();
-				if (m_displayRefreshHz)
+				// 144Hzのように60で割り切れない画面では、タイマーで60Hzを刻む。
+				// Presentで2回・3回と交互に待つとGPUの遅れに余分な待ちが加わる。
+				if (m_displayRefreshHz && m_displayRefreshHz % PlaybackRate == 0)
 				{
 					if (!WaitForPresentSlot()) return false;
 
-					m_refreshRemainder += m_displayRefreshHz;
-					m_presentInterval = m_refreshRemainder / PlaybackRate;
-					m_refreshRemainder %= PlaybackRate;
+					m_presentInterval = m_displayRefreshHz / PlaybackRate;
 					m_deadlineLatenessMs = 0.0;
 					m_usingDisplayPacing = true;
 					return true;
@@ -136,7 +136,6 @@ namespace App
 			if (monitor == m_monitor && m_modeRevision == g_displayModeRevision) return;
 			m_monitor = monitor;
 			m_modeRevision = g_displayModeRevision;
-			m_refreshRemainder = 0;
 			m_displayRefreshHz = 0;
 			MONITORINFOEXW info{};
 			info.cbSize = sizeof(info);
@@ -159,7 +158,6 @@ namespace App
 		HMONITOR m_monitor = nullptr;
 		unsigned m_modeRevision = 0;
 		UINT m_displayRefreshHz = 0;
-		UINT m_refreshRemainder = 0;
 		UINT m_presentInterval = 1;
 		bool m_usingDisplayPacing = false;
 		Clock::time_point m_epoch = Clock::now();
