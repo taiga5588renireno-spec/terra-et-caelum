@@ -100,17 +100,19 @@ float3 SkyRadiance(float3 direction)
     float halo = pow(saturate(sunCosine), 24) * 0.22f;
     float disk = smoothstep(cos(0.012f), cos(0.007f), sunCosine) * 8.0f;
     sky += LightColor.rgb * LightDirectionIntensity.w * (halo + disk);
-    if (SkyZenith.w > 0 && direction.y > 0.018f)
+    if (SkyZenith.w > 0 && elevation > 0)
     {
-
-        float2 sheet = (CameraPositionTime.xz + direction.xz *
-            ((950 - CameraPositionTime.y) / max(direction.y, .018f)) -
-            CameraPositionTime.w * float2(.9f, .25f)) * .0011f;
-        float2 alongWind = float2(sheet.x + sheet.y*.42f, sheet.y - sheet.x*.42f);
-        float broad = ValueNoise(float3(alongWind * float2(.72f, 1.45f), .35f));
-        float strand = ValueNoise(float3(alongWind * float2(1.7f, 6.2f), broad*2));
-        float coverage = smoothstep(.42f,.74f,broad*.62f+strand*.38f);
-        float veil = coverage * SkyZenith.w * smoothstep(.018f,.13f,direction.y) * .44f;
+        // 平面との交点を使うと、水平線付近でわずかな視線の変化が大きな座標の飛びになる。
+        // 視線を半球上で直接サンプリングし、風とカメラの移動分だけ模様を流す。
+        float3 drift = float3(.9f, 0, .25f) * CameraPositionTime.w;
+        float3 dome = direction + (CameraPositionTime.xyz - drift) / 950.f;
+        float3 windSpace = float3(dome.x + .42f * dome.z, dome.y, dome.z - .42f * dome.x);
+        float3 base = windSpace * float3(3.4f, 5.1f, 4.2f);
+        float broad = ValueNoise(base);
+        float detail = ValueNoise(base * 2.7f + broad * 1.4f);
+        float wisps = ValueNoise(base * 6.3f + detail);
+        float coverage = smoothstep(.4f, .76f, broad * .57f + detail * .3f + wisps * .13f);
+        float veil = coverage * SkyZenith.w * smoothstep(.015f, .24f, elevation) * .42f;
         sky = lerp(sky, SkyHorizon.rgb*.68f + LightColor.rgb *
             (.38f + .50f*pow(saturate(sunCosine),4)), veil);
     }
