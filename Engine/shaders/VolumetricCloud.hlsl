@@ -82,7 +82,9 @@ float Density(float3 p,float footprint)
 
     float rimErosion=(1-detail)*.16f + (detailLayers.g-.45f)*.09f*
         (1-smoothstep(.7f,2.4f,footprint));
-    float cloud=height>0 ? saturate((density-rimErosion)*4.4f) : 0;
+    // 層の端で密度を急に切ると、視点が雲を抜けた瞬間に水平な境界が見える。
+    float edgeFade = smoothstep(0.f, .055f, height);
+    float cloud = edgeFade * saturate((density - rimErosion) * 4.4f);
     if(storm>0)
     {
 
@@ -94,8 +96,11 @@ float Density(float3 p,float footprint)
 
 
 
-        float3 first=(shapePosition-float3(-79,48,126))/float3(24,19,28);
-        float3 second=(shapePosition-float3(-18,44,153))/float3(23,14,28);
+        // 雨雲の山を層の上昇に合わせて育てる。形成途中の頂上が水平に切れないようにする。
+        float3 towerPosition = shapePosition;
+        towerPosition.y += (1.f - storm) * 14.f;
+        float3 first=(towerPosition-float3(-79,48,126))/float3(24,19,28);
+        float3 second=(towerPosition-float3(-18,44,153))/float3(23,14,28);
         float tower=max(1-dot(first,first),1-dot(second,second));
 
 
@@ -107,13 +112,14 @@ float Density(float3 p,float footprint)
 
         float3 shoulder=(shapePosition-float3(-59,40.5f,180))/float3(14,8,14);
         float lowBank=smoothstep(.19f,.53f,1-dot(shoulder,shoulder)+erosion);
-        float cap=1-smoothstep(.89f,1,altitude);
-        float bankDensity=max(risingBank*.44f,lowBank*.23f)*cap;
+        float crest = .94f + .06f * smoothstep(.25f, .68f, billow);
+        float cap = 1 - smoothstep(crest - .16f, crest, altitude);
+        float bankDensity = max(risingBank * .44f, lowBank * .23f);
 
 
         float center=-57.0f-.46f*(advected.z-125)+(weather-.5f)*14;
         float opening=1-smoothstep(4,19,abs(advected.x-center));
-        float bankWall=max(bank*.45f,bankDensity)*lerp(1,.12f,opening);
+        float bankWall=max(bank*.45f,bankDensity)*lerp(1,.12f,opening)*cap;
         cloud=lerp(cloud,bankWall+mist*lerp(1,.55f,opening),localStorm);
     }
     if(clearing>0)
