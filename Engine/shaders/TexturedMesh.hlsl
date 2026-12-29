@@ -387,6 +387,8 @@ ImpostorSample ReadImpostor(float2 uv,bool depthOnly, uint viewCount)
 
     float a0=ImpostorAtlas.x,e0=ImpostorAtlas.y,fa=ImpostorAtlas.z,fe=ImpostorAtlas.w;
     ImpostorSample result=(ImpostorSample)0;
+    float2 coordinates[3];
+    float weights[3];
 
 
     [unroll]for(uint vertex=0;vertex<viewCount;++vertex)
@@ -413,18 +415,29 @@ ImpostorSample ReadImpostor(float2 uv,bool depthOnly, uint viewCount)
         }
         float4 color=BaseColorTexture.Sample(LinearWrapSampler,coordinate);
         result.alpha+=color.a*weight;
-        weight*=color.a;
+        coordinates[vertex] = coordinate;
+        weights[vertex] = weight * color.a;
+        result.color += color.rgb * weights[vertex];
+    }
+    if (depthOnly) return result;
+
+    // 葉の隙間はここで確定する。残った画素だけ法線や材質を読み込む。
+    clip(result.alpha - DrawBaseColor.a);
+    [unroll] for (uint view = 0; view < viewCount; ++view)
+    {
+        float2 coordinate = coordinates[view];
+        float weight = weights[view];
         float4 packedNormal=MaterialNormal.Sample(LinearWrapSampler,coordinate);
         float3 normal=packedNormal.xyz*2-1;
         float4 data=MaterialOrm.Sample(LinearWrapSampler,coordinate);
-        result.color+=color.rgb*weight;
+
         result.normal+=normal*weight;
         result.depth+=dot(data.rg,float2(65280.f,255.f))/65535.f*weight;
         result.ao+=data.b*weight;
         result.roughness+=data.a*weight;
         result.leaf+=packedNormal.a*weight;
     }
-    if(depthOnly)return result;
+
     float inverseAlpha=rcp(max(result.alpha,1e-6f));
     result.color*=inverseAlpha;
     result.normal=normalize(result.normal+float3(0,1e-8f,0));
@@ -463,7 +476,7 @@ ImpostorOutput ShadeImpostor(ImpostorPixelInput input, uint viewCount)
         sourceUv=.5f+(input.UV-.5f)*scale;
         sample=ReadImpostor(sourceUv,false,viewCount);
     }
-    clip(sample.alpha-DrawBaseColor.a);
+
     float3 local=ImpostorPosition(sourceUv,sample.depth);
     float4 world=mul(float4(local,1),DrawWorld);
     if(ReflectionSettings.y>.5f)clip(dot(world,ReflectionPlane)-.001f);
