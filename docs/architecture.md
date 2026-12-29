@@ -25,7 +25,7 @@
 
 ## 3　川底と、川に映る森を重ねる
 
-[Render](../Engine/cpp/Renderer.cpp#L308) で描く順番を決め、[RecordWaterPass](../Engine/cpp/RendererPasses.cpp#L645) で水面を描く準備をします。
+[Render](../Engine/cpp/Renderer.cpp#L308) で描く順番を決め、[RecordWaterPass](../Engine/cpp/RendererPasses.cpp#L763) で水面を描く準備をします。
 各点の色を決める計算は [Water.hlsl](../Engine/shaders/Water.hlsl#L383) にあります。
 
 水面を横から見るほど、木の映り込みが強くなります。反射が3割の点では、水を通って届く色は残りの7割です。

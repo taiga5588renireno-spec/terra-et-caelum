@@ -13,8 +13,9 @@
 | 見たいところ | コードの入口 | 注目したところ |
 | --- | --- | --- |
 | 演出 | [タイトルの時計](Film/cpp/TitleFrame.cpp#L22) → [森林のカメラ](Film/cpp/CinematicScene.cpp#L848) | 森林を36秒見せ、雲海と嵐に6秒ずつ使う。雲海から嵐だけは暗転を挟まない |
-| 水面 | [一枚を描く順番](Engine/cpp/Renderer.cpp#L251) → [水の描画](Engine/cpp/RendererPasses.cpp#L645) → [映り込みの割合](Engine/shaders/Water.hlsl#L383) | 川底と反射用の景色を先に描き、水面の傾きで二つの色を混ぜる |
+| 水面 | [一枚を描く順番](Engine/cpp/Renderer.cpp#L251) → [水の描画](Engine/cpp/RendererPasses.cpp#L763) → [映り込みの割合](Engine/shaders/Water.hlsl#L383) | 川底と反射用の景色を先に描き、水面の傾きで二つの色を混ぜる |
 | 雲の奥行き | [雲の厚みと光](Engine/shaders/VolumetricCloud.hlsl#L168) → [前の画像の再利用](Engine/shaders/VolumetricCloud.hlsl#L293) | 風で雲が動く分も考えて、前の画面から同じ雲を探す |
+| 森林の影 | [影を描く範囲](Engine/cpp/RendererPasses.cpp#L529) → [計測記録](docs/performance.md) | 水面にだけ映る木の影も残すため、カメラと反射の両方から必要な範囲を求める |
 | 処理時間 | [GPUの完了確認](Engine/cpp/Renderer.cpp#L961) → [計測値をミリ秒に変換](Engine/cpp/GpuProfiler.cpp#L282) | CPUが待った時間と、GPUが絵を描いた時間を分けて調べる |
 
 **計測記録**　木の距離に応じて形の細かさを変え、1枚の処理時間を20.17 msから16.66 msに短縮しました。雲の描画だけを測った値は3.39 msです（Preview 1080p、RTX 3050 Laptop）。[測定条件と残る課題](docs/performance.md)
