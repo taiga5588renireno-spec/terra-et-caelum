@@ -16,6 +16,43 @@
 
 namespace
 {
+// 川の上流は水際を残し、切り立った両岸を低い起伏に変える。
+float UpperBankHeight(float x, float y, float z)
+{
+    const auto fade = [](float t) {
+        t = std::clamp(t, 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
+    const float upstream = fade((z - 55.f) / 26.f);
+    const float dryBank = fade((y + .16f) / 1.4f);
+    const float relief = .38f * std::sin(.55f * x + .26f * z) + .22f * std::cos(.67f * z - .29f * x);
+    const float bank = y + upstream * dryBank * (relief - .62f * y);
+    // 地形の終端を左右非対称の尾根にして、川の先に空が抜けないようにする。
+    const float ridge = 9.f + 2.f * std::sin(.23f * x) + 1.3f * std::cos(.47f * x);
+    return bank + fade((z - 109.f + 3.f * std::sin(.38f * x)) / 12.f) * ridge;
+}
+
+void ShapeUpperRiver(AssetMesh& mesh)
+{
+    using namespace DirectX;
+    for (auto& vertex : mesh.vertices)
+    {
+        auto& p = vertex.position;
+        if (p.z <= 55.f) continue;
+        const float height = UpperBankHeight(p.x, p.y, p.z);
+        // 高さの変化で法線も傾ける。川岸に古い崖の陰影を残さない。
+        const float dx = UpperBankHeight(p.x + .01f, p.y, p.z) - height;
+        const float dz = UpperBankHeight(p.x, p.y, p.z + .01f) - height;
+        const float dy = UpperBankHeight(p.x, p.y + .01f, p.z) - height;
+        auto& n = vertex.normal;
+        const auto tilted = XMVectorSet(dy * n.x - dx * n.y, .01f * n.y, dy * n.z - dz * n.y, 0.f);
+        XMStoreFloat3(&n, XMVector3Normalize(tilted));
+        p.y = height;
+        mesh.bounds.maximum.y = std::max(mesh.bounds.maximum.y, height);
+        mesh.bounds.minimum.y = std::min(mesh.bounds.minimum.y, height);
+    }
+}
+
 // .fmeshを読むための残量管理付き読み手。streamはこのオブジェクトが所有する。
 // 上限を超えるファイルは開いた時点で例外。読み過ぎ・途中切れも例外で止める。
 class Reader
@@ -162,8 +199,9 @@ AssetMesh LoadProductionMesh(const std::filesystem::path &path)
         if (index >= vertexCount)
             throw std::runtime_error("Production mesh index exceeds vertices.");
 
+    if (mesh.name == "forest_terrain") ShapeUpperRiver(mesh);
     const DirectX::XMFLOAT3 boundsCentre{
-        (minimum.x + maximum.x) * .5f, (minimum.y + maximum.y) * .5f, (minimum.z + maximum.z) * .5f};
+        (minimum.x + maximum.x) * .5f, (mesh.bounds.minimum.y + mesh.bounds.maximum.y) * .5f, (minimum.z + maximum.z) * .5f};
     for (const auto &vertex : mesh.vertices)
     {
         const auto values = std::bit_cast<std::array<float, 16>>(vertex);
