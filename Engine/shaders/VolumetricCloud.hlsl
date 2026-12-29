@@ -190,7 +190,11 @@ VolumeOutput MarchPS(Pixel input)
     steps=(uint)round(steps*(1-.20f*recoveryBudget*shortRay));
 
 
-    float jitter=(float)reversebits((uint)Layer.w)*2.3283064365386963e-10f;
+    // 画面全体が一斉に前後しないよう、半解像度の画素ごとに開始位置をずらす。
+    // 三角波で区間内を往復すると、周期の境目でも奥行きが飛ばない。
+    float2 cloudPixel = floor(input.Position.xy);
+    float phaseOffset = frac(52.9829189f * frac(dot(cloudPixel, float2(.06711056f, .00583715f))));
+    float jitter = abs(2.f * frac(phaseOffset + Layer.w) - 1.f);
     float transmittance=1,weightedDistance=0,totalWeight=0;
     float3 radiance=0;
     float3 sun=-SunDirectionExtinction.xyz;

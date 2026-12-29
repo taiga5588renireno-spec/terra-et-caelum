@@ -499,9 +499,10 @@ void VolumetricCloud::Render(ID3D12GraphicsCommandList *commands, D3D12_CPU_DESC
 
     // レイの最大長に上限を付ける。遠くまで歩いても雲は薄く、歩数の無駄になる。
     constexpr float maximumRayLengthMetres = 400.0f;
-    const float jitterFrame = std::floor(frame.elapsed * 60.0f);
-    const float jitterIndex = std::fmod(jitterFrame, 64.0f);
-    c.layer = {frame.bottom, deckTop + frame.recoveryCrownHeight, maximumRayLengthMetres, jitterIndex};
+    // 再生時間から連続した位相を作る。一時停止中は雲の標本位置も止まる。
+    constexpr float cyclesPerSecond = 6.f;
+    const float samplePhase = std::fmod(frame.elapsed * cyclesPerSecond, 1.f);
+    c.layer = {frame.bottom, deckTop + frame.recoveryCrownHeight, maximumRayLengthMetres, samplePhase};
     c.windAndClearing = {frame.wind.x, frame.wind.y, frame.wind.z, std::clamp(frame.clearing, 0.0f, 1.0f)};
     c.previousWind = {m_previous.wind.x, m_previous.wind.y, m_previous.wind.z, 0};
     c.resolution = {static_cast<float>((m_width + 1) / 2), static_cast<float>((m_height + 1) / 2),
