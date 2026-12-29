@@ -122,6 +122,27 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 			? SelectTreeModel(object, geometryPass, shadowPass, reflectionPass, context.freeCamera) : object.assetMesh;
 		bool impostor=importedObject&&m_productionModels.at(modelIndex).mesh.name.starts_with("fir_tree_impostor_");
 // インポスターに近づいたら実物へ戻す。板の絵は遠くでは効くが、近くでは嘘がばれる。
+		// 上流を近くから見ると、遠景用の板では根元が斜面から離れて見える。
+		// 近づいた木だけ立体モデルに戻す。通常のカメラと水面反射で同じ距離を使う。
+		if (impostor && geometryPass && object.world._43 >= 55.f)
+		{
+			const auto& eye = context.cameraState.position;
+			const float dx = eye[0] - object.world._41;
+			const float dz = eye[2] - object.world._43;
+			constexpr float rootDetailDistance = 34.f;
+			const float distanceSquared = dx * dx + dz * dz;
+			if (distanceSquared < rootDetailDistance * rootDetailDistance)
+			{
+				const auto farTree = m_treeFarModels.find(object.assetMesh);
+				const auto detailedTree = m_treeCachedModels.find(object.assetMesh);
+				constexpr float barkDetailDistance = 16.f;
+				if (distanceSquared < barkDetailDistance * barkDetailDistance)
+					modelIndex = detailedTree == m_treeCachedModels.end() ? object.assetMesh : detailedTree->second;
+				else
+					modelIndex = farTree == m_treeFarModels.end() ? object.assetMesh : farTree->second;
+				impostor = false;
+			}
+		}
 		if(impostor&&geometryPass) {
 			const auto& bounds=m_productionModels[modelIndex].mesh.bounds;
 			const auto center=XMVectorSet((bounds.minimum.x+bounds.maximum.x)*.5f,
@@ -287,7 +308,13 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 				const float azimuthTurns = std::atan2(draw->impostorView.x, draw->impostorView.z) / (2 * pi);
 				const float azimuthView = (azimuthTurns - std::floor(azimuthTurns)) * 8;
 				const float elevationRadians = std::asin(std::clamp(draw->impostorView.y, -1.0f, 1.0f));
-				const float elevationView = std::clamp(elevationRadians / (pi * .25f) + 2, 0.0f, 4.0f);
+				// 川を見通す低い視点では斜め上から撮った木の根が幹の途中に重なる。
+				// 水平の絵を優先し、上空へ抜けるにつれて通常の角度補間に戻す。
+				const float elevationSteps = elevationRadians / (pi * .25f);
+				const float blend = std::clamp((std::abs(elevationSteps) - .5f) * 2.f, 0.f, 1.f);
+				const bool upstreamTree = geometryPass && object.world._43 >= 55.f;
+				const float viewWeight = upstreamTree ? blend * blend * (3.f - 2.f * blend) : 1.f;
+				const float elevationView = std::clamp(elevationSteps * viewWeight + 2.f, 0.f, 4.f);
 				const float azimuthTile = std::floor(azimuthView);
 				const float elevationTile = std::min(std::floor(elevationView), 3.0f);
 				draw->impostorAtlas = {azimuthTile, elevationTile, azimuthView - azimuthTile, elevationView - elevationTile};
