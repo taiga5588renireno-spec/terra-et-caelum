@@ -10,6 +10,7 @@
     <PrecompiledShader Include="TexturedMesh.OpaqueTreeShadowVS.vs_5_0" Source="TexturedMesh.hlsl" Entry="OpaqueTreeShadowVS" Profile="vs_5_0" />
     <PrecompiledShader Include="TexturedMesh.VSFullScreen.vs_5_0" Source="TexturedMesh.hlsl" Entry="VSFullScreen" Profile="vs_5_0" />
     <PrecompiledShader Include="TexturedMesh.OpaqueForestPS.ps_5_0" Source="TexturedMesh.hlsl" Entry="OpaqueForestPS" Profile="ps_5_0" />
+    <PrecompiledShader Include="TexturedMesh.FoliagePS.ps_5_0" Source="TexturedMesh.hlsl" Entry="FoliagePS" Profile="ps_5_0" />
     <PrecompiledShader Include="TexturedMesh.GBufferMain.ps_5_0" Source="TexturedMesh.hlsl" Entry="GBufferMain" Profile="ps_5_0" />
     <PrecompiledShader Include="TexturedMesh.LevelImpostorGBuffer.ps_5_0" Source="TexturedMesh.hlsl" Entry="LevelImpostorGBuffer" Profile="ps_5_0" />
     <PrecompiledShader Include="TexturedMesh.ImpostorGBuffer.ps_5_0" Source="TexturedMesh.hlsl" Entry="ImpostorGBuffer" Profile="ps_5_0" />

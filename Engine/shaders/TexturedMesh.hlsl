@@ -571,18 +571,18 @@ float FilteredTrailNoise(float2 position)
     return lerp(ForestGroundNoise(position),.5f,smoothstep(.35f,1.25f,footprint));
 }
 
-GBufferOutput ShadeSurface(PixelInput input, bool allowClip)
+GBufferOutput ShadeSurface(PixelInput input, bool allowClip, float4 surface)
 {
 
     if (allowClip && ReflectionSettings.y > 0.5f) clip(dot(float4(input.WorldPosition,1),ReflectionPlane)-0.001f);
     GBufferOutput output;
-    float4 material = DrawSurface.w > 0.5f ? float4(input.Material.xyz, input.Material.w + DrawMaterial.w) : DrawMaterial;
+    float4 material = surface.w > 0.5f ? float4(input.Material.xyz, input.Material.w + DrawMaterial.w) : DrawMaterial;
     float3 baseColor = input.BaseColor.rgb * TextureTint.rgb;
     float3 normal = normalize(input.Normal);
-    bool trail=DrawSurface.x>3.5f&&DrawSurface.x<4.5f;
-    bool scannedIce=DrawSurface.x>8.5f&&DrawSurface.x<9.5f;
-    bool riverTerrain=DrawSurface.x>9.5f&&DrawSurface.x<10.5f;
-    bool scannedTrail=trail&&DrawSurface.y>.5f;
+    bool trail=surface.x>3.5f&&surface.x<4.5f;
+    bool scannedIce=surface.x>8.5f&&surface.x<9.5f;
+    bool riverTerrain=surface.x>9.5f&&surface.x<10.5f;
+    bool scannedTrail=trail&&surface.y>.5f;
     float icePowder = 0;
     if(trail&&!scannedTrail)
     {
@@ -591,11 +591,11 @@ GBufferOutput ShadeSurface(PixelInput input, bool allowClip)
         material.x=.10f;
     }
     float2 materialUv=scannedTrail?(input.WorldPosition.xz+float2(12,21))/4:input.UV;
-    if((DrawSurface.x>6.5f&&DrawSurface.x<8.5f)||scannedIce||scannedTrail||riverTerrain)
+    if((surface.x>6.5f&&surface.x<8.5f)||scannedIce||scannedTrail||riverTerrain)
     {
         if(scannedTrail)material.xyz=float3(1,0,1);
         float4 albedo=BaseColorTexture.Sample(LinearWrapSampler,materialUv);
-        if(allowClip && DrawSurface.x>7.5f&&DrawSurface.x<8.5f) clip(albedo.a-DrawBaseColor.a);
+        if(allowClip && surface.x>7.5f&&surface.x<8.5f) clip(albedo.a-DrawBaseColor.a);
         float3 orm=MaterialOrm.Sample(LinearWrapSampler,materialUv).gbr;
         float3 mapped=MaterialNormal.Sample(LinearWrapSampler,materialUv).xyz*2-1;
         if(riverTerrain)
@@ -626,9 +626,9 @@ GBufferOutput ShadeSurface(PixelInput input, bool allowClip)
             normal=normalize(tangent*mapped.x+bitangent*mapped.y+normal*mapped.z);
         }
     }
-    if (DrawSurface.x > 0.5f && DrawSurface.x < 1.5f)
+    if (surface.x > 0.5f && surface.x < 1.5f)
         baseColor *= pow(BaseColorTexture.Sample(LinearWrapSampler, input.UV).rgb, 2.2f);
-    if ((DrawSurface.x > 1.5f && DrawSurface.x < 2.5f)||scannedIce||trail)
+    if ((surface.x > 1.5f && surface.x < 2.5f)||scannedIce||trail)
     {
 
 
@@ -696,8 +696,8 @@ GBufferOutput ShadeSurface(PixelInput input, bool allowClip)
             normal=normalize(normal-across*(cutSlope+bankSlope));
         }
     }
-    float surfaceId = scannedIce?2:DrawSurface.x;
-    if (DrawSurface.x > 4.5f && DrawSurface.x < 5.5f)
+    float surfaceId = scannedIce?2:surface.x;
+    if (surface.x > 4.5f && surface.x < 5.5f)
     {
         bool leaf = input.BaseColor.a > 0.5f;
         surfaceId = leaf ? 5 : 6;
@@ -733,7 +733,7 @@ GBufferOutput ShadeSurface(PixelInput input, bool allowClip)
 
 GBufferOutput GBufferMain(PixelInput input)
 {
-    return ShadeSurface(input, true);
+    return ShadeSurface(input, true, DrawSurface);
 }
 
 // 手前の地面や幹で隠れた画素は、質感を計算する前に除く。
@@ -741,7 +741,13 @@ GBufferOutput GBufferMain(PixelInput input)
 [earlydepthstencil]
 GBufferOutput OpaqueForestPS(PixelInput input)
 {
-    return ShadeSurface(input, false);
+    return ShadeSurface(input, false, DrawSurface);
+}
+
+// 葉の描画に使う種別は固定なので、氷や地面の処理はコンパイル時に除外できる。
+GBufferOutput FoliagePS(PixelInput input)
+{
+    return ShadeSurface(input, true, float4(8, 1, 1, 0));
 }
 
 struct FullScreenInput

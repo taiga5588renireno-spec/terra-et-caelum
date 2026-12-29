@@ -591,6 +591,12 @@ void Renderer::CreatePipeline()
 	Check(LoadPlaybackShader(shaderPath.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"VSPackedTree","vs_5_0",compileFlags,0,&vertexShader,&errorBlob),"Compile packed tree vertex shader");
 	packedPipeline.VS={vertexShader->GetBufferPointer(),vertexShader->GetBufferSize()};
+	ComPtr<ID3DBlob> foliageShader;
+	Check(LoadPlaybackShader(shaderPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+		"FoliagePS", "ps_5_0", compileFlags, 0, &foliageShader, &errorBlob), "Compile foliage PS");
+	auto foliagePipeline = packedPipeline;
+	foliagePipeline.PS = {foliageShader->GetBufferPointer(), foliageShader->GetBufferSize()};
+	Check(m_device->CreateGraphicsPipelineState(&foliagePipeline, IID_PPV_ARGS(&m_foliagePipeline)), "Create foliage pipeline");
 	Check(m_device->CreateGraphicsPipelineState(&packedPipeline,IID_PPV_ARGS(&m_treePackedPipeline)),"Create packed tree pipeline");
 	Check(LoadPlaybackShader(shaderPath.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"VSStaticPackedTree","vs_5_0",compileFlags,0,&vertexShader,&errorBlob),"Compile static packed tree vertex shader");
