@@ -81,8 +81,9 @@ namespace SceneVisibility
             return FLT_MAX;
 
         const float filterMargin = 8.0f / (static_cast<float>(resolution) * xyScale);
-        const float biasMargin = .0028f / depthScale;
-        return .5f + filterMargin + biasMargin;
+        // 正の深度バイアスは影を受ける点から遮蔽物を遠ざける向きに働く。
+        // 光と直交する方向には広がらないので、PCFの範囲と丸め誤差だけを残す。
+        return filterMargin + .02f;
     }
 
     // AABBが平面群の内側に少しでも残るか。trueなら描く候補、falseなら落としてよい。
