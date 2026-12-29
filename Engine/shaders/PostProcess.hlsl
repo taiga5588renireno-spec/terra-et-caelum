@@ -5,7 +5,8 @@ cbuffer PostConstants : register(b0)
     float4 Grading;   
     float4 Lens;      
     float4 Options;   
-    float4 ColorTint;  
+    float4 ColorTint;
+    float4 CloudEntry;
 };
 
 Texture2D<float4> SourceColor : register(t0);
@@ -214,6 +215,16 @@ float4 CompositePS(FullScreenInput input) : SV_TARGET
     color = lerp(color,1.0f,saturate(ColorTint.w));
 
     float3 displayColor = pow(color, 1.0f / 2.2f) * (1.0f - saturate(Sampling.z));
+    // 上昇に合わせて霧の濃淡が下へ流れる。境界では同じ霧だけが見える。
+    [branch] if (CloudEntry.y > 0)
+    {
+        float2 p = input.UV * float2(6, 4) - float2(.24f, .8f) * CloudEntry.x;
+        float folds = sin(p.x + sin(p.y)) * cos(p.y + sin(1.7f * p.x));
+        float haze = saturate(.5f + .3f * folds + .2f * sin(2.3f * p.y + folds));
+        float3 mist = lerp(float3(.57f,.63f,.68f), float3(.79f,.82f,.84f), haze);
+        float opacity = CloudEntry.y + (haze - .5f) * CloudEntry.y * (1.f - CloudEntry.y);
+        displayColor = lerp(displayColor, mist, opacity * (1.f - saturate(Sampling.z)));
+    }
     if (Sampling.w > 0)
     {
 

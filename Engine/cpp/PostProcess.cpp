@@ -356,6 +356,7 @@ void PostProcess::Render(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPT
 	}
 	// 黒・白への寄せとオーバーレイは最後に効かせる。場面転換の見え方をここで決める。
 	// オーバーレイが無いときは不透明度を0に落とし、読めない材料を混ぜない。
+	constants.cloudEntry = {settings.cloudEntrySeconds, settings.cloudEntryOpacity, 0.f, 0.f};
 	constants.sampling[2] = std::clamp(settings.blackBlend, 0.0f, 1.0f);
 	constants.sampling[3] = m_overlayAtlas ? std::clamp(settings.overlayOpacity, 0.0f, 1.0f) : 0.0f;
 	// ブルームの有無で入力表を切り替える。切ったときに古いブルームが残らないようにするため。

@@ -974,6 +974,16 @@ void Renderer::RecordPostProcessPass(const SequenceFrame& frame, const RenderCon
 	post.vignette = frame.postProcess.vignette;
 	post.whiteBlend = m_transitionEnabled && !context.freeCamera ? frame.postProcess.whiteBlend : 0;
 	post.blackBlend = m_transitionEnabled && !context.freeCamera ? frame.postProcess.blackBlend : 0;
+	// 森林の最後と雲海の最初で同じ霧を通過する。前後のシーンを同時に描かずに接続する。
+	if (m_transitionEnabled && !m_titlePresentation && !frame.forestOnly && !context.freeCamera &&
+		(frame.stage == CinematicStage::Forest || frame.stage == CinematicStage::Cloud))
+	{
+		const float seconds = frame.elapsed - 2.f * CinematicSequence::SceneDuration;
+		const float entering = AtmosphericWeather::Ramp(seconds, -1.35f, 0.f);
+		const float leaving = AtmosphericWeather::Ramp(seconds, 0.f, 1.25f);
+		post.cloudEntrySeconds = seconds;
+		post.cloudEntryOpacity = entering * (1.f - leaving);
+	}
 	if (m_titlePresentation)
 	{
 

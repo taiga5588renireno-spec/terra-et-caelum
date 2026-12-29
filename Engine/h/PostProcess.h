@@ -20,6 +20,8 @@ struct PostProcessSettings
 	float vignette = 0.12f;
 	float whiteBlend = 0.0f;
 	float blackBlend = 0.0f;
+	float cloudEntrySeconds = 0.0f;
+	float cloudEntryOpacity = 0.0f;
 	float overlayOpacity = 0.0f;
 	float focusDistance = 4.8f;
 	float aperture = 2.8f;
@@ -72,8 +74,9 @@ private:
 		std::array<float, 4> lens{};
 		std::array<float, 4> options{};
 		std::array<float, 4> colorTint{};
+		std::array<float, 4> cloudEntry{};
 	};
-	static_assert(sizeof(Constants) == 80);
+	static_assert(sizeof(Constants) == 96);
 	static constexpr UINT ConstantCount = sizeof(Constants) / sizeof(float);
 	void CreatePipeline();
 	void CreateTargets(ID3D12Resource* depth, ID3D12Resource* velocity);
