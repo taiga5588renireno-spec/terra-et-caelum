@@ -121,21 +121,21 @@ void Renderer::PrepareVisibleDraws(FXMMATRIX passViewProjection, const RenderCon
 		UINT modelIndex = importedObject && context.forestScene && !m_movedForestRanges.contains(object.stableId)
 			? SelectTreeModel(object, geometryPass, shadowPass, reflectionPass, context.freeCamera) : object.assetMesh;
 		bool impostor=importedObject&&m_productionModels.at(modelIndex).mesh.name.starts_with("fir_tree_impostor_");
-// インポスターに近づいたら実物へ戻す。板の絵は遠くでは効くが、近くでは嘘がばれる。
 		// 上流を近くから見ると、遠景用の板では根元が斜面から離れて見える。
-		// 近づいた木だけ立体モデルに戻す。通常のカメラと水面反射で同じ距離を使う。
-		if (impostor && geometryPass && object.world._43 >= 55.f)
+		// 近づいた木だけ立体モデルに戻す。本画面・水面反射・手前の影で同じカメラを基準にする。
+		if (impostor && (geometryPass || shadowPass == 0) && object.world._43 >= 55.f)
 		{
 			const auto& eye = context.cameraState.position;
 			const float dx = eye[0] - object.world._41;
 			const float dz = eye[2] - object.world._43;
 			constexpr float rootDetailDistance = 34.f;
 			const float distanceSquared = dx * dx + dz * dz;
-			if (distanceSquared < rootDetailDistance * rootDetailDistance)
+			constexpr float barkDetailDistance = 16.f;
+			const float detailDistance = geometryPass ? rootDetailDistance : barkDetailDistance;
+			if (distanceSquared < detailDistance * detailDistance)
 			{
 				const auto farTree = m_treeFarModels.find(object.assetMesh);
 				const auto detailedTree = m_treeCachedModels.find(object.assetMesh);
-				constexpr float barkDetailDistance = 16.f;
 				if (distanceSquared < barkDetailDistance * barkDetailDistance)
 					modelIndex = detailedTree == m_treeCachedModels.end() ? object.assetMesh : detailedTree->second;
 				else
