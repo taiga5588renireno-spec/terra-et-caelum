@@ -236,11 +236,12 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 // ドロー定数の置き場が尽きたら止める。上書きして静かに絵を壊すより、原因が分かる方がいい。
 		if (bindings.nextDrawSlot >= DrawSlotCount) throw std::runtime_error("Per-frame draw constant arena is full.");
 		const UINT offset = DrawArenaOffset + bindings.nextDrawSlot++ * DrawConstantStride;
-		auto* draw = reinterpret_cast<DrawConstants*>(static_cast<std::byte*>(m_mappedFrameConstants[m_frameIndex]) + offset);
+		// GPUへの転送用メモリを途中で読み返さず、角度や切り抜き範囲はCPU側で計算する。
+		DrawConstants draw{};
 		const XMMATRIX world = XMLoadFloat4x4(&object.world);
 		const XMMATRIX currentTransform = world * passViewProjection;
-		XMStoreFloat4x4(&draw->world, XMMatrixTranspose(world));
-		XMStoreFloat4x4(&draw->worldViewProjection, XMMatrixTranspose(currentTransform));
+		XMStoreFloat4x4(&draw.world, XMMatrixTranspose(world));
+		XMStoreFloat4x4(&draw.worldViewProjection, XMMatrixTranspose(currentTransform));
 // 前フレームの変換も渡すのはモーション系のため。履歴が使えない場面では今の変換で代用する。
 		if (geometryPass && !reflectionPass)
 		{
@@ -253,19 +254,19 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 					previousWorld = XMLoadFloat4x4(&previous->second);
 			}
 			const XMMATRIX previousTransform = previousWorld * context.previousViewProjection;
-			XMStoreFloat4x4(&draw->previousWorldViewProjection, XMMatrixTranspose(previousTransform));
+			XMStoreFloat4x4(&draw.previousWorldViewProjection, XMMatrixTranspose(previousTransform));
 		}
 
 		XMMATRIX inverseWorld = XMMatrixIdentity();
 		if (geometryPass || impostor)
 		{
 			inverseWorld = XMMatrixInverse(nullptr, world);
-			XMStoreFloat4x4(&draw->worldNormal, inverseWorld);
+			XMStoreFloat4x4(&draw.worldNormal, inverseWorld);
 		}
-		draw->baseColor = object.material.baseColor;
-		draw->material = object.material.pbr;
-		if (m_postDemo && object.stableId == 1) draw->material.w += 6.0f;
-		draw->surface = XMFLOAT4(static_cast<float>(object.material.surface), object.material.uvScale.x,
+		draw.baseColor = object.material.baseColor;
+		draw.material = object.material.pbr;
+		if (m_postDemo && object.stableId == 1) draw.material.w += 6.0f;
+		draw.surface = XMFLOAT4(static_cast<float>(object.material.surface), object.material.uvScale.x,
 			object.material.uvScale.y, object.material.useVertexMaterial ? 1.0f : 0.0f);
 		UINT tableIndex=reflectionPass?1:0;
 		bool staticOpaqueMesh = false;
@@ -280,34 +281,34 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 			const auto& material=m_productionMaterials[materialId].material;
 
 			staticOpaqueMesh = context.forestScene && m_treeLodEnabled && !material.cutout;
-			draw->baseColor = material.baseColor;
-			draw->baseColor.w = material.alphaCutoff;
-			draw->material=material.pbr;
+			draw.baseColor = material.baseColor;
+			draw.baseColor.w = material.alphaCutoff;
+			draw.material=material.pbr;
 			const bool scannedIce = object.material.surface == SurfaceKind::ScannedIce;
 
 			const float importedSurface = material.cutout ? 8.0f : 7.0f;
 			const float surfaceCode = riverTerrain ? 10.0f : (scannedIce ? 9.0f : importedSurface);
-			draw->surface = {surfaceCode, 1, 1, 0};
+			draw.surface = {surfaceCode, 1, 1, 0};
 // インポスターは見る方向からアトラスのタイルと端数を作る。端数があると、角度の切り替わりが急にならない。
 			if(impostor) {
 				const auto& lo=model.mesh.bounds.minimum; const auto& hi=model.mesh.bounds.maximum;
-				draw->impostorCenterRadius={(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f,(hi.x-lo.x)*.5f};
-				const auto localCenter=XMLoadFloat4(&draw->impostorCenterRadius);
+				draw.impostorCenterRadius={(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f,(hi.x-lo.x)*.5f};
+				const auto localCenter=XMLoadFloat4(&draw.impostorCenterRadius);
 				const auto camera=XMLoadFloat4(reflectionPass?&context.reflectionConstants->cameraPosition:&context.constants->cameraPosition);
 				const auto toward=geometryPass?XMVector3TransformCoord(camera,inverseWorld)-localCenter:
 					XMVector3TransformNormal(-context.directional,inverseWorld);
-				XMStoreFloat4(&draw->impostorView,XMVector3Normalize(toward));
-				draw->impostorView.w=geometryPass?XMVectorGetX(XMVector3Length(toward)):0.f;
-				const auto n=XMLoadFloat4(&draw->impostorView);
+				XMStoreFloat4(&draw.impostorView,XMVector3Normalize(toward));
+				draw.impostorView.w=geometryPass?XMVectorGetX(XMVector3Length(toward)):0.f;
+				const auto n=XMLoadFloat4(&draw.impostorView);
 				auto right=XMVector3Cross(XMVectorSet(0,1,0,0),n);
 				if(XMVectorGetX(XMVector3LengthSq(right))<1e-10f)right=XMVectorSet(1,0,0,0);
 				right=XMVector3Normalize(right); const auto up=XMVector3Cross(n,right);
-				XMStoreFloat4(&draw->impostorRight,right);XMStoreFloat4(&draw->impostorUp,up);
+				XMStoreFloat4(&draw.impostorRight,right);XMStoreFloat4(&draw.impostorUp,up);
 				const float pi=3.14159265359f;
 
-				const float azimuthTurns = std::atan2(draw->impostorView.x, draw->impostorView.z) / (2 * pi);
+				const float azimuthTurns = std::atan2(draw.impostorView.x, draw.impostorView.z) / (2 * pi);
 				const float azimuthView = (azimuthTurns - std::floor(azimuthTurns)) * 8;
-				const float elevationRadians = std::asin(std::clamp(draw->impostorView.y, -1.0f, 1.0f));
+				const float elevationRadians = std::asin(std::clamp(draw.impostorView.y, -1.0f, 1.0f));
 				// 川を見通す低い視点では斜め上から撮った木の根が幹の途中に重なる。
 				// 水平の絵を優先し、上空へ抜けるにつれて通常の角度補間に戻す。
 				const float elevationSteps = elevationRadians / (pi * .25f);
@@ -317,7 +318,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 				const float elevationView = std::clamp(elevationSteps * viewWeight + 2.f, 0.f, 4.f);
 				const float azimuthTile = std::floor(azimuthView);
 				const float elevationTile = std::min(std::floor(elevationView), 3.0f);
-				draw->impostorAtlas = {azimuthTile, elevationTile, azimuthView - azimuthTile, elevationView - elevationTile};
+				draw.impostorAtlas = {azimuthTile, elevationTile, azimuthView - azimuthTile, elevationView - elevationTile};
 // 元の木の外接範囲からUVを切り取る。板いっぱいに伸ばすと、木の太さと影の形が合わなくなる。
 				XMFLOAT4 crop{FLT_MAX,FLT_MAX,-FLT_MAX,-FLT_MAX};
 				const auto& source=m_productionModels.at(object.assetMesh).mesh.bounds;
@@ -325,21 +326,21 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 					const auto p=XMVectorSet(corner&1?source.maximum.x:source.minimum.x,
 						corner&2?source.maximum.y:source.minimum.y,corner&4?source.maximum.z:source.minimum.z,0)-localCenter;
 					const float z=XMVectorGetX(XMVector3Dot(p,n));
-					const float scale=geometryPass?draw->impostorView.w/std::max(.1f,draw->impostorView.w-z):1.f;
-					const float x=XMVectorGetX(XMVector3Dot(p,right))*scale/draw->impostorCenterRadius.w;
-					const float y=XMVectorGetX(XMVector3Dot(p,up))*scale/draw->impostorCenterRadius.w;
+					const float scale=geometryPass?draw.impostorView.w/std::max(.1f,draw.impostorView.w-z):1.f;
+					const float x=XMVectorGetX(XMVector3Dot(p,right))*scale/draw.impostorCenterRadius.w;
+					const float y=XMVectorGetX(XMVector3Dot(p,up))*scale/draw.impostorCenterRadius.w;
 					crop={std::min(crop.x,x),std::min(crop.y,y),std::max(crop.z,x),std::max(crop.w,y)};
 				}
 
-				draw->impostorUvBounds={.5f+crop.x*.55f,.5f-crop.w*.55f,.5f+crop.z*.55f,.5f-crop.y*.55f};
-				draw->surface.x=11.f;
+				draw.impostorUvBounds={.5f+crop.x*.55f,.5f-crop.w*.55f,.5f+crop.z*.55f,.5f-crop.y*.55f};
+				draw.surface.x=11.f;
 			}
 			tableIndex=2+materialId*2+(reflectionPass?1:0);
 		}
 		else if(trailObject)
 		{
 			const bool scannedIce=prepared.iceModelIndex<m_productionModels.size();
-			draw->surface.y=scannedIce?1.f:0.f;  
+			draw.surface.y = scannedIce ? 1.f : 0.f;
 			if(scannedIce)
 			{
 				const auto& floor=m_productionModels[prepared.iceModelIndex];
@@ -357,7 +358,7 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 		}
 // パイプラインは頂点形式とパスで選ぶ。静的な不透明木は影でも軽い方へ寄せる。
 		ID3D12PipelineState* pipeline = nullptr;
-		if (impostor && geometryPass && draw->impostorAtlas.w == 0.f)
+		if (impostor && geometryPass && draw.impostorAtlas.w == 0.f)
 			pipeline = m_levelImpostorPipeline.Get();
 		else if (impostor)
 			pipeline = geometryPass ? m_treeImpostorPipeline.Get() : m_treeImpostorShadowPipeline.Get();
@@ -440,7 +441,9 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
             const D3D12_VERTEX_BUFFER_VIEW color{address, sizeof(XMFLOAT4), 0};
             m_commandList->IASetVertexBuffers(1, 1, &color);
         }
-        m_commandList->SetGraphicsRootConstantBufferView(2, bindings.frameAddress + offset);
+		auto* destination = static_cast<std::byte*>(m_mappedFrameConstants[m_frameIndex]) + offset;
+		std::memcpy(destination, &draw, sizeof(draw));
+		m_commandList->SetGraphicsRootConstantBufferView(2, bindings.frameAddress + offset);
 		const auto* model = importedObject ? &m_productionModels.at(modelIndex) : nullptr;
 		const auto submit = [&](MeshRange range)
 		{
