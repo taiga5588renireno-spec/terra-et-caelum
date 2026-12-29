@@ -196,7 +196,7 @@ private:
 		DXGI_FORMAT indexFormat = DXGI_FORMAT_R32_UINT);
 	void CreateCheckerTexture();
 	void CreateProductionAssets();
-	SceneSnapshot BuildProductionForest() const;
+	SceneSnapshot BuildProductionForest(const std::unordered_map<unsigned, float>& treeHeights) const;
 // 森林は配置が決まってからでないと、どの木をどのLODに寄せるか決められない。
 	void ConfigureTreeLods();
 	struct ForestShotDistance

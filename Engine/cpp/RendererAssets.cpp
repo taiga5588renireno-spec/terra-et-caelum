@@ -24,6 +24,61 @@
 using Microsoft::WRL::ComPtr;
 namespace
 {
+// 読み込み時だけ地面の三角形を1m四方の区画に分ける。
+// 木の真下にある区画だけを調べ、描画用の頂点をGPUへ渡す前に根元の高さを決める。
+std::unordered_map<unsigned, float> GroundForestTrees(const AssetMesh& terrain)
+{
+    using Cell = std::pair<int, int>;
+    std::map<Cell, std::vector<unsigned>> cells;
+    // 区画は森林マップの外周まで。範囲外の頂点も端の区画にまとめる。
+    auto cell = [](float p) { return static_cast<int>(std::floor(std::clamp(p, -52.f, 124.f))); };
+    auto vertex = [&](unsigned index) { return terrain.vertices[terrain.indices[index]].position; };
+    for (unsigned i = 0; i + 2 < terrain.indices.size(); i += 3)
+    {
+        const auto a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
+        const int left = cell(std::min({a.x, b.x, c.x})), right = cell(std::max({a.x, b.x, c.x}));
+        const int nearZ = cell(std::min({a.z, b.z, c.z})), farZ = cell(std::max({a.z, b.z, c.z}));
+        for (int x = left; x <= right; ++x)
+            for (int z = nearZ; z <= farZ; ++z)
+                cells[{x, z}].push_back(i);
+    }
+    auto heightAt = [&](float x, float z) {
+        const auto region = cells.find({cell(x), cell(z)});
+        float top = -FLT_MAX;
+        if (region == cells.end()) return top;
+        for (unsigned i : region->second)
+        {
+            // 真上から見た三角形の中での位置を求め、同じ比率で高さを補間する。
+            const auto a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
+            const float bx = b.x - a.x, bz = b.z - a.z, cx = c.x - a.x, cz = c.z - a.z;
+            const float area = bx * cz - bz * cx;
+            if (std::abs(area) < 1.e-8f) continue;
+            const float u = ((x - a.x) * cz - (z - a.z) * cx) / area;
+            const float v = (bx * (z - a.z) - bz * (x - a.x)) / area;
+            if (u < -1.e-5f || v < -1.e-5f || u + v > 1.00001f) continue;
+            top = std::max(top, a.y + u * (b.y - a.y) + v * (c.y - a.y));
+        }
+        return top;
+    };
+
+    std::unordered_map<unsigned, float> heights;
+    for (const auto& tree : ForestPlacements)
+    {
+        if (!std::string_view(tree.meshName).starts_with("fir_tree_")) continue;
+        const float x = tree.world[12], z = tree.world[14];
+        const float center = heightAt(x, z);
+        if (center == -FLT_MAX) continue;
+        // 幹の中心だけだと下り斜面で根が露出する。根の周囲も調べて低い側へ埋める。
+        float ground = center;
+        const float radius = .4f * std::hypot(tree.world[0], tree.world[2]);
+        for (float side : {-radius, radius})
+            for (float height : {heightAt(x + side, z), heightAt(x, z + side)})
+                if (height != -FLT_MAX) ground = std::min(ground, height);
+        heights.emplace(tree.stableId, ground - .11f);
+    }
+    return heights;
+}
+
 void Check(HRESULT hr)
 {
 
@@ -336,6 +391,7 @@ void Renderer::CreateProductionAssets()
     // キーにalphaの切り抜き値まで入れるのは、同じ画像でも切り抜き方が違えば別物だから。
     std::map<std::tuple<std::filesystem::path, size_t, float>, ComPtr<ID3D12Resource>> textureCache;
     TextureUploadBatch textureBatch{*this};
+    std::unordered_map<unsigned, float> treeHeights;
     std::string filename;
     while (std::getline(manifest, filename))
     {
@@ -371,6 +427,7 @@ void Renderer::CreateProductionAssets()
         constexpr std::size_t maxVerticesFor16BitIndices = static_cast<std::size_t>(UINT16_MAX) + 1;
         if (model.mesh.vertices.size() <= maxVerticesFor16BitIndices)
             model.indexFormat = DXGI_FORMAT_R16_UINT;
+        if (model.mesh.name == "forest_terrain") treeHeights = GroundForestTrees(model.mesh);
         if (model.mesh.name == "forest_water" && m_waterOutline.empty())
         {
             m_waterOutline = BuildWaterOutline(model.mesh);
@@ -441,7 +498,7 @@ void Renderer::CreateProductionAssets()
     heap.NumDescriptors = SceneSrvCount * static_cast<UINT>(2 + 2 * m_productionMaterials.size());
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     Check(m_device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&m_srvHeap)));
-    m_productionForest = BuildProductionForest();
+    m_productionForest = BuildProductionForest(treeHeights);
     // 水の流れに効く障害物は、実際に読み込めたモデルがあるものだけ有効にする。
     // 無い岩の周りで流れだけ曲がると不自然になる。
     m_waterObstacleMask = 0;
@@ -723,7 +780,7 @@ UINT Renderer::SelectTreeModel(const SceneObject &actor, bool geometryPass,
 
 // 読み込んだモデルを、実際の森の配置として並べる。
 // 地形が無ければ森自体が成立しないので、空を返して描画側に任せる。
-SceneSnapshot Renderer::BuildProductionForest() const
+SceneSnapshot Renderer::BuildProductionForest(const std::unordered_map<unsigned, float>& treeHeights) const
 {
     using namespace DirectX;
     SceneSnapshot scene;
@@ -790,6 +847,11 @@ SceneSnapshot Renderer::BuildProductionForest() const
             placement.stableId, [](const auto& entry, unsigned id) { return entry.stableId < id; });
         if (grounding != std::end(ForestGroundOffsets) && grounding->stableId == placement.stableId)
             matrix._42 += grounding->offsetY;
+        if (const auto contact = treeHeights.find(placement.stableId); contact != treeHeights.end())
+        {
+            // 手前の撮影済み区間では深く植えた木を持ち上げず、浮きだけを補正する。
+            matrix._42 = matrix._43 >= 55.f ? contact->second : std::min(matrix._42, contact->second);
+        }
         add(model->second, XMLoadFloat4x4(&matrix), placement.stableId,
             placement.castsShadow, placement.reflection);
     }
