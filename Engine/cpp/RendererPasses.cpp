@@ -48,6 +48,38 @@ using namespace RendererDetail;
 #include "RendererFrameContext.h"
 
 
+namespace
+{
+// 影を受ける領域をライトから見た矩形に絞る。深度は全範囲を残すため、
+// カメラ外から影を落とす木も、影が画面に届く限り残る。
+D3D12_RECT ReceiverScissor(const SceneVisibility::DirectionalReceiverVolume& volume,
+    FXMMATRIX shadowToWorldTranspose, float margin, LONG size)
+{
+    const D3D12_RECT full{0, 0, size, size};
+    float left = -1, right = 1, bottom = -1, top = 1;
+    for (unsigned i = 0; i < volume.count; ++i)
+    {
+        XMFLOAT4 p;
+        XMStoreFloat4(&p, XMVector4Transform(XMLoadFloat4(&volume.planes[i]), shadowToWorldTranspose));
+        // 平面の内側に最も近い端でも届かなければ、その列または行は不要。
+        const float depthSupport = std::max(0.f, p.z) + p.w + margin;
+        const float rowSupport = std::max(p.y * bottom, p.y * top) + depthSupport;
+        if (p.x > 1.e-5f) left = std::max(left, -rowSupport / p.x);
+        if (p.x < -1.e-5f) right = std::min(right, -rowSupport / p.x);
+        const float columnSupport = std::max(p.x * left, p.x * right) + depthSupport;
+        if (p.y > 1.e-5f) bottom = std::max(bottom, -columnSupport / p.y);
+        if (p.y < -1.e-5f) top = std::min(top, -columnSupport / p.y);
+        if (!(left < right && bottom < top)) return full;
+    }
+    // NDCから画素へ変換し、丸め誤差に備えてさらに1画素広げる。
+    const float half = .5f * size;
+    return {std::max(0L, static_cast<LONG>((1 + left) * half) - 1),
+            std::max(0L, static_cast<LONG>((1 - top) * half) - 1),
+            std::min(size, static_cast<LONG>(std::ceil((1 + right) * half)) + 1),
+            std::min(size, static_cast<LONG>(std::ceil((1 - bottom) * half)) + 1)};
+}
+}
+
 // ---- 描画の結び付けと絞り込み ----
 // シーン描画の共通設定をコマンドリストへ積み、後段が使うアドレス類を返す。
 // 戻り値は値の写しだけで資源は所有しない。コマンドリストが記録中の前提で呼ぶ。
@@ -535,7 +567,19 @@ void Renderer::RecordShadowPass(const RenderContext& context, const PreparedScen
 		auto shadowPassTiming = MeasureGpuPass(passName);
 		const UINT resolution = isDirectionalCascade || isSpotShadow ? context.shadowQuality.mapResolution : context.shadowQuality.pointResolution;
 		const D3D12_VIEWPORT shadowViewport{0, 0, static_cast<float>(resolution), static_cast<float>(resolution), 0, 1};
-		const D3D12_RECT shadowScissor{0, 0, static_cast<LONG>(resolution), static_cast<LONG>(resolution)};
+		D3D12_RECT shadowScissor{0, 0, static_cast<LONG>(resolution), static_cast<LONG>(resolution)};
+		if (isDirectionalCascade && context.cullShadowReceivers)
+		{
+			const auto toWorld = XMMatrixTranspose(XMMatrixInverse(nullptr, context.shadowViewProjection[pass]));
+			const float margin = context.receiverMargins[pass];
+			shadowScissor = ReceiverScissor(context.mainReceiverVolumes[pass], toWorld, margin, resolution);
+			if (context.renderReflection)
+			{
+				// 水面からだけ見える木の影も同じマップを参照する。
+				const auto reflected = ReceiverScissor(context.reflectedReceiverVolumes[pass], toWorld, margin, resolution);
+				UnionRect(&shadowScissor, &shadowScissor, &reflected);
+			}
+		}
 		m_commandList->RSSetViewports(1, &shadowViewport);
 		m_commandList->RSSetScissorRects(1, &shadowScissor);
 		auto dsv = m_dsvHandle;
