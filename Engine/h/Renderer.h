@@ -273,7 +273,7 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_pipelineState;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_treeStaticPipeline, m_opaqueForestPipeline;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_treePackedPipeline, m_treePackedStaticPipeline, m_treePackedShadowPipeline;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_treeImpostorPipeline, m_treeImpostorShadowPipeline;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_treeImpostorPipeline, m_levelImpostorPipeline, m_treeImpostorShadowPipeline;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_lightingPipeline;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_shadowPipeline;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_treeOpaqueShadowPipeline;

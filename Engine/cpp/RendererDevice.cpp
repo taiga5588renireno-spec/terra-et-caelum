@@ -616,6 +616,10 @@ void Renderer::CreatePipeline()
 	impostorPipeline.PS={pixelShader->GetBufferPointer(),pixelShader->GetBufferSize()};
 	Check(m_device->CreateGraphicsPipelineState(&impostorPipeline,IID_PPV_ARGS(&m_treeImpostorPipeline)),"Create tree impostor pipeline");
 	Check(LoadPlaybackShader(shaderPath.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
+		"LevelImpostorGBuffer","ps_5_0",compileFlags,0,&pixelShader,&errorBlob),"Compile level tree impostor");
+	impostorPipeline.PS={pixelShader->GetBufferPointer(),pixelShader->GetBufferSize()};
+	Check(m_device->CreateGraphicsPipelineState(&impostorPipeline,IID_PPV_ARGS(&m_levelImpostorPipeline)),"Create level tree impostor pipeline");
+	Check(LoadPlaybackShader(shaderPath.c_str(),nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,
 		"ImpostorShadow","ps_5_0",compileFlags,0,&pixelShader,&errorBlob),"Compile tree impostor shadow");
 	impostorPipeline.PS={pixelShader->GetBufferPointer(),pixelShader->GetBufferSize()};
 	impostorPipeline.NumRenderTargets=0;

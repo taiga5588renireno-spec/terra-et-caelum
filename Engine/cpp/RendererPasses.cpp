@@ -357,7 +357,9 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 		}
 // パイプラインは頂点形式とパスで選ぶ。静的な不透明木は影でも軽い方へ寄せる。
 		ID3D12PipelineState* pipeline = nullptr;
-		if (impostor)
+		if (impostor && geometryPass && draw->impostorAtlas.w == 0.f)
+			pipeline = m_levelImpostorPipeline.Get();
+		else if (impostor)
 			pipeline = geometryPass ? m_treeImpostorPipeline.Get() : m_treeImpostorShadowPipeline.Get();
 		else if (pass == ScenePass::Main && packedTree && staticOpaqueMesh)
 			pipeline = m_opaqueForestPipeline.Get();

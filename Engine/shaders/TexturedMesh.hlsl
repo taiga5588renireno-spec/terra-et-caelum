@@ -380,7 +380,7 @@ ImpostorPixelInput VSImpostor(VertexInput input)
 }
 
 struct ImpostorSample { float3 color; float alpha; float3 normal; float depth; float ao; float roughness; float leaf; };
-ImpostorSample ReadImpostor(float2 uv,bool depthOnly)
+ImpostorSample ReadImpostor(float2 uv,bool depthOnly, uint viewCount)
 {
 
 
@@ -389,7 +389,7 @@ ImpostorSample ReadImpostor(float2 uv,bool depthOnly)
     ImpostorSample result=(ImpostorSample)0;
 
 
-    [unroll]for(uint vertex=0;vertex<3;++vertex)
+    [unroll]for(uint vertex=0;vertex<viewCount;++vertex)
     {
         float2 offset;
         float weight;
@@ -451,9 +451,9 @@ struct ImpostorOutput
     float2 Velocity:SV_TARGET3;
     float Depth:SV_DepthGreaterEqual;
 };
-ImpostorOutput ImpostorGBuffer(ImpostorPixelInput input)
+ImpostorOutput ShadeImpostor(ImpostorPixelInput input, uint viewCount)
 {
-    ImpostorSample sample=ReadImpostor(input.UV,true);
+    ImpostorSample sample=ReadImpostor(input.UV,true,viewCount);
 
 
     float2 sourceUv=input.UV;
@@ -461,7 +461,7 @@ ImpostorOutput ImpostorGBuffer(ImpostorPixelInput input)
     {
         float scale=1-(sample.depth*2-1)*ImpostorCenterRadius.w/max(ImpostorView.w,1e-3f);
         sourceUv=.5f+(input.UV-.5f)*scale;
-        sample=ReadImpostor(sourceUv,false);
+        sample=ReadImpostor(sourceUv,false,viewCount);
     }
     clip(sample.alpha-DrawBaseColor.a);
     float3 local=ImpostorPosition(sourceUv,sample.depth);
@@ -488,6 +488,17 @@ ImpostorOutput ImpostorGBuffer(ImpostorPixelInput input)
 
     output.Depth=max(input.Position.z,saturate(current.z/current.w));
     return output;
+}
+
+ImpostorOutput ImpostorGBuffer(ImpostorPixelInput input)
+{
+    return ShadeImpostor(input, 3);
+}
+
+// 仰角の補間率が0なら、3枚目は必ず重み0。水平の2枚だけで同じ色と深度を得る。
+ImpostorOutput LevelImpostorGBuffer(ImpostorPixelInput input)
+{
+    return ShadeImpostor(input, 2);
 }
 
 float ImpostorShadow(ImpostorPixelInput input):SV_DepthGreaterEqual
