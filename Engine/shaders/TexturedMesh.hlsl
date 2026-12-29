@@ -547,10 +547,10 @@ float FilteredTrailNoise(float2 position)
     return lerp(ForestGroundNoise(position),.5f,smoothstep(.35f,1.25f,footprint));
 }
 
-GBufferOutput GBufferMain(PixelInput input)
+GBufferOutput ShadeSurface(PixelInput input, bool allowClip)
 {
 
-    if (ReflectionSettings.y > 0.5f) clip(dot(float4(input.WorldPosition,1),ReflectionPlane)-0.001f);
+    if (allowClip && ReflectionSettings.y > 0.5f) clip(dot(float4(input.WorldPosition,1),ReflectionPlane)-0.001f);
     GBufferOutput output;
     float4 material = DrawSurface.w > 0.5f ? float4(input.Material.xyz, input.Material.w + DrawMaterial.w) : DrawMaterial;
     float3 baseColor = input.BaseColor.rgb * TextureTint.rgb;
@@ -571,7 +571,7 @@ GBufferOutput GBufferMain(PixelInput input)
     {
         if(scannedTrail)material.xyz=float3(1,0,1);
         float4 albedo=BaseColorTexture.Sample(LinearWrapSampler,materialUv);
-        if(DrawSurface.x>7.5f&&DrawSurface.x<8.5f) clip(albedo.a-DrawBaseColor.a);
+        if(allowClip && DrawSurface.x>7.5f&&DrawSurface.x<8.5f) clip(albedo.a-DrawBaseColor.a);
         float3 orm=MaterialOrm.Sample(LinearWrapSampler,materialUv).gbr;
         float3 mapped=MaterialNormal.Sample(LinearWrapSampler,materialUv).xyz*2-1;
         if(riverTerrain)
@@ -705,6 +705,19 @@ GBufferOutput GBufferMain(PixelInput input)
         output.Velocity = clamp((input.CurrentClip.xy / input.CurrentClip.w -
             input.PreviousClip.xy / input.PreviousClip.w) * float2(0.5f, -0.5f), -0.2f, 0.2f);
     return output;
+}
+
+GBufferOutput GBufferMain(PixelInput input)
+{
+    return ShadeSurface(input, true);
+}
+
+// 手前の地面や幹で隠れた画素は、質感を計算する前に除く。
+// 葉の透過判定と反射面の切り抜きには通常の GBufferMain を使う。
+[earlydepthstencil]
+GBufferOutput OpaqueForestPS(PixelInput input)
+{
+    return ShadeSurface(input, false);
 }
 
 struct FullScreenInput

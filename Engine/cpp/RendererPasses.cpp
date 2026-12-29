@@ -332,6 +332,8 @@ void Renderer::DrawVisibleScenePass(FXMMATRIX passViewProjection, const RenderCo
 		ID3D12PipelineState* pipeline = nullptr;
 		if (impostor)
 			pipeline = geometryPass ? m_treeImpostorPipeline.Get() : m_treeImpostorShadowPipeline.Get();
+		else if (pass == ScenePass::Main && packedTree && staticOpaqueMesh)
+			pipeline = m_opaqueForestPipeline.Get();
 		else if (geometryPass && packedTree)
 			pipeline = staticOpaqueMesh ? m_treePackedStaticPipeline.Get() : m_treePackedPipeline.Get();
 		else if (geometryPass)

@@ -596,6 +596,14 @@ void Renderer::CreatePipeline()
 		"VSStaticPackedTree","vs_5_0",compileFlags,0,&vertexShader,&errorBlob),"Compile static packed tree vertex shader");
 	packedPipeline.VS={vertexShader->GetBufferPointer(),vertexShader->GetBufferSize()};
 	Check(m_device->CreateGraphicsPipelineState(&packedPipeline,IID_PPV_ARGS(&m_treePackedStaticPipeline)),"Create static packed tree pipeline");
+	// 不透明な森の本画面だけ、葉の切り抜きが不要な描画経路を使う。
+	ComPtr<ID3DBlob> opaqueForestShader;
+	Check(LoadPlaybackShader(shaderPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+		"OpaqueForestPS", "ps_5_0", compileFlags, 0, &opaqueForestShader, &errorBlob), "Compile opaque forest PS");
+	auto opaqueForest = packedPipeline;
+	opaqueForest.PS = {opaqueForestShader->GetBufferPointer(), opaqueForestShader->GetBufferSize()};
+	Check(m_device->CreateGraphicsPipelineState(&opaqueForest, IID_PPV_ARGS(&m_opaqueForestPipeline)), "Create opaque forest pipeline");
+
 // 影パスは色を出さず深度だけ書く。バイアスはアクネと影の浮きの綱引きなので、傾斜分も付ける。
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC shadowPipeline = pipeline;
 // 遠くの木は板に焼いた絵で済ませる。影側は深度バイアスを入れて、板特有の縞を抑える。
